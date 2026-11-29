@@ -105,7 +105,7 @@
     sudo cryptsetup close crypt-${config.backupDisk.filenameBase}
   '';
 in {
-  backupDisk.diskId = "usb-WD_Elements_2621_575836324436334A5A325659-0:0";
+  backupDisk.diskId = "usb-WD_Elements_25A3_374E4738314D5A58-0:0";
 
   primary-user.home-manager.home.packages = lib.mkForce [
     mountRsyncBackup
