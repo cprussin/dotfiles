@@ -335,10 +335,10 @@
     #
     # WHAT IT LEAVES, for the next step: the unit still shares the network
     # namespace, so abstract unix sockets the session listens on are
-    # reachable; it can still write anything of the person's under /build;
-    # and it can read the registration credentials in its own state
-    # directory.  The first two need a user of its own, which the shared
-    # trees make a design of its own.  (The Nix daemon was the bigger hole;
+    # reachable, and only a network namespace of its own closes that; it can
+    # still write anything of the person's under /build, which needs a user
+    # of its own, and the shared trees make that a design of its own; and it
+    # can read the registration credentials in its own state directory.  (The Nix daemon was the bigger hole;
     # see `nix.settings.trusted-users` below.)
     PrivatePIDs = true;
 
@@ -441,8 +441,14 @@
         # the unshare and puts no reaper of its own there, so the kernel
         # reparents every orphan in the unit to the listener, which never
         # waits on them: the zombies a job's daemons leave would pile up for
-        # the life of the unit.  tini reaps them and passes the listener's
-        # exit status through, so Restart= sees what it saw before.  No -g:
+        # the life of the unit.  tini reaps them and passes a normal exit
+        # status through, so RestartForceExitStatus=2 still works; a listener
+        # killed by a signal now shows as exit 128+n, which
+        # Restart=on-failure restarts -- wanted, for the reasons Restart=
+        # gives above.  When tini exits the kernel kills whatever is left in
+        # the namespace at once, not after TimeoutStopSec; the domicile
+        # repository's lock scripts go by heartbeats and stale timeouts, not
+        # by a clean exit.  No -g:
         # the module's KillMode is the default control-group, so systemd
         # already sends its SIGINT to every process in the unit.
         #
@@ -568,10 +574,12 @@ in {
   # it, because the daemon socket is a connect(), not a write.
   #
   # So on crux nobody but root is trusted.  The jobs need none of it: they
-  # build, evaluate and `nix copy --to file://` with a key of their own, all
-  # of which an untrusted user may do.  A flake's own `nixConfig` is ignored
-  # with a warning instead of applied, and the person runs anything that does
-  # need trust with sudo.  Deploys are unaffected: colmena connects as root.
+  # build and evaluate, which an untrusted user may do, and nothing there
+  # passes `--option`, imports a store path or turns off the sandbox.  The
+  # daemon ignores the restricted settings a flake's `nixConfig` asks for,
+  # such as substituters -- Domicile's are set system-wide already -- and the
+  # person runs anything that does need trust with sudo.  Deploys are
+  # unaffected: colmena connects as root.
   nix.settings.trusted-users = lib.mkForce ["root"];
 
   services.github-runners = {
