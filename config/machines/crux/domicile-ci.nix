@@ -309,6 +309,45 @@
     # It matters more with two units than it did with one: a deploy restarts
     # both, so the window in which this would fire is now twice as wide.
     RemoveIPC = false;
+
+    # THE PERSON'S SESSION.  These units run as the person, because the trees
+    # under /build are shared with their interactive builds, and the module's
+    # ProtectHome is no wall against the same uid: ProtectProc is off above,
+    # so a job could read /proc/<pid>/root of any of the person's processes
+    # and walk straight into their home, their gpg-agent and ssh-agent
+    # sockets under /run/user, and their browser profile -- ProtectHome
+    # hides those paths, and /proc/<pid>/root walks around it -- or ptrace
+    # or signal those processes.  A job is code from a pull request, so that
+    # is the hole that matters most on this machine.
+    #
+    # A private PID namespace closes it.  The unit gets a fresh /proc in
+    # which only its own processes exist, so there is no /proc/<pid>/root to
+    # walk and nothing of the person's to signal or attach to.  The CI scripts already assume as much:
+    # engine-render-node-lock.sh is written for units that cannot see each
+    # other's processes, and every process check in them is of a child.
+    #
+    # It does not reach the bwrap problem above: the FHS shell binds the
+    # /proc it inherits, which is now the unit's own.  And the main process
+    # becomes PID 1 of the namespace, which the listener is not written to
+    # be -- see the tini wrapper in `serviceOverrides`.
+    #
+    # WHAT IT LEAVES, for the next step: the unit still shares the network
+    # namespace, so abstract unix sockets the session listens on are
+    # reachable; it can still write anything of the person's under /build;
+    # and it can read the registration credentials in its own state
+    # directory.  The first two need a user of its own, which the shared
+    # trees make a design of its own.
+    PrivatePIDs = true;
+
+    # System V IPC and POSIX message queues by namespace, for the same
+    # reason: shared memory the person's session owns is otherwise one
+    # shmat() away.  /dev/shm is a filesystem and not covered by this.
+    PrivateIPC = true;
+
+    # Every key colmena deploys to this machine, not only the runner token
+    # the module already hides.  The module's token handling runs as root
+    # with `+`, outside these directives, so the unit loses nothing.
+    InaccessiblePaths = ["-/secrets"];
   };
 
   # One runner.  `name` is what identifies it in the repository's settings and
@@ -319,9 +358,12 @@
     name,
     workDir,
     labels,
-  }: {
+  }: let
+    package = pkgs.github-runner;
+  in {
     enable = true;
     url = "https://github.com/cprussin/domicile";
+    inherit package;
     tokenFile = config.deployment.keys.domicile-github-runner-token.path;
 
     inherit name workDir;
@@ -393,6 +435,15 @@
         # 0022; see the work directories' rules below.
         PrivateTmp = false;
         BindPaths = ["${runnerTmp name}:/tmp" "${runnerTmp name}:/var/tmp"];
+
+        # PID 1 of the namespace PrivatePIDs makes.  The kernel reparents
+        # every orphan to it and gives it no default signal handlers, so the
+        # listener as PID 1 would collect the zombies a job's daemons leave
+        # behind and could ignore the SIGINT the module stops it with.  tini
+        # reaps, and with -g forwards that SIGINT to the listener's whole
+        # process group, which is how the listener expects to be stopped.
+        # The module's own ExecStart, wrapped and otherwise unchanged.
+        ExecStart = lib.mkForce "${pkgs.tini}/bin/tini -g -- ${package}/bin/Runner.Listener run --startuptype service";
       };
   };
 
