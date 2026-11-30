@@ -312,19 +312,21 @@
 
     # THE PERSON'S SESSION.  These units run as the person, because the trees
     # under /build are shared with their interactive builds, and the module's
-    # ProtectHome is no wall against the same uid: ProtectProc is off above,
-    # so a job could read /proc/<pid>/root of any of the person's processes
-    # and walk straight into their home, their gpg-agent and ssh-agent
-    # sockets under /run/user, and their browser profile -- ProtectHome
-    # hides those paths, and /proc/<pid>/root walks around it -- or ptrace
-    # or signal those processes.  A job is code from a pull request, so that
-    # is the hole that matters most on this machine.
+    # ProtectHome is no wall against the same uid.  It hides /home, /root and
+    # /run/user, and /proc/<pid>/root of any of the person's processes walks
+    # straight around it, into their home, their gpg-agent and ssh-agent
+    # sockets and their browser profile; and the same uid can ptrace or
+    # signal those processes.  This is not about ProtectProc being off
+    # above: the module's own `invisible` hides other users' processes only,
+    # so the person's were visible with it on.  It is the shared uid.
     #
-    # A private PID namespace closes it.  The unit gets a fresh /proc in
-    # which only its own processes exist, so there is no /proc/<pid>/root to
-    # walk and nothing of the person's to signal or attach to.  The CI scripts already assume as much:
-    # engine-render-node-lock.sh is written for units that cannot see each
-    # other's processes, and every process check in them is of a child.
+    # A private PID namespace closes it.  The job's processes get a fresh
+    # /proc in which only the unit's own exist, so there is no
+    # /proc/<pid>/root to walk and nothing of the person's to signal or
+    # attach to.  (The module's ExecStartPre scripts still run in the host
+    # namespace -- systemd does not give control processes one -- but those
+    # are the module's, not a job's.)  engine-render-node-lock.sh already
+    # allows for runner units that cannot see each other's processes.
     #
     # It does not reach the bwrap problem above: the FHS shell binds the
     # /proc it inherits, which is now the unit's own.  And the main process
@@ -336,7 +338,8 @@
     # reachable; it can still write anything of the person's under /build;
     # and it can read the registration credentials in its own state
     # directory.  The first two need a user of its own, which the shared
-    # trees make a design of its own.
+    # trees make a design of its own.  (The Nix daemon was the bigger hole;
+    # see `nix.settings.trusted-users` below.)
     PrivatePIDs = true;
 
     # System V IPC and POSIX message queues by namespace, for the same
@@ -355,15 +358,13 @@
   # purpose, so that what a workflow asks for and what shows up in that list
   # read the same.
   runner = {
+    attr,
     name,
     workDir,
     labels,
-  }: let
-    package = pkgs.github-runner;
-  in {
+  }: {
     enable = true;
     url = "https://github.com/cprussin/domicile";
-    inherit package;
     tokenFile = config.deployment.keys.domicile-github-runner-token.path;
 
     inherit name workDir;
@@ -436,14 +437,19 @@
         PrivateTmp = false;
         BindPaths = ["${runnerTmp name}:/tmp" "${runnerTmp name}:/var/tmp"];
 
-        # PID 1 of the namespace PrivatePIDs makes.  The kernel reparents
-        # every orphan to it and gives it no default signal handlers, so the
-        # listener as PID 1 would collect the zombies a job's daemons leave
-        # behind and could ignore the SIGINT the module stops it with.  tini
-        # reaps, and with -g forwards that SIGINT to the listener's whole
-        # process group, which is how the listener expects to be stopped.
-        # The module's own ExecStart, wrapped and otherwise unchanged.
-        ExecStart = lib.mkForce "${pkgs.tini}/bin/tini -g -- ${package}/bin/Runner.Listener run --startuptype service";
+        # PID 1 of the namespace PrivatePIDs makes.  systemd forks once after
+        # the unshare and puts no reaper of its own there, so the kernel
+        # reparents every orphan in the unit to the listener, which never
+        # waits on them: the zombies a job's daemons leave would pile up for
+        # the life of the unit.  tini reaps them and passes the listener's
+        # exit status through, so Restart= sees what it saw before.  No -g:
+        # the module's KillMode is the default control-group, so systemd
+        # already sends its SIGINT to every process in the unit.
+        #
+        # The module's own ExecStart, wrapped and otherwise unchanged -- and
+        # through the module's `package`, which is the one its configure step
+        # ran, with `nodeRuntimes` applied, rather than pkgs.github-runner.
+        ExecStart = lib.mkForce "${pkgs.tini}/bin/tini -- ${config.services.github-runners.${attr}.package}/bin/Runner.Listener run --startuptype service";
       };
   };
 
@@ -554,6 +560,20 @@ in {
     github-runner-domicile-light = wiring;
   };
 
+  # THE NIX DAEMON.  primary-user.nix makes the person a trusted Nix user on
+  # every machine, and these units run as the person, so a job could talk to
+  # the daemon as a trusted user -- which the Nix manual calls essentially
+  # root: it can turn off the build sandbox, add substituters and import
+  # store paths with no signature.  Nothing the hardening above does stops
+  # it, because the daemon socket is a connect(), not a write.
+  #
+  # So on crux nobody but root is trusted.  The jobs need none of it: they
+  # build, evaluate and `nix copy --to file://` with a key of their own, all
+  # of which an untrusted user may do.  A flake's own `nixConfig` is ignored
+  # with a warning instead of applied, and the person runs anything that does
+  # need trust with sudo.  Deploys are unaffected: colmena connects as root.
+  nix.settings.trusted-users = lib.mkForce ["root"];
+
   services.github-runners = {
     # The tree, and everything that resets it.  `chromium` is the label that
     # says so, and `engine.yml`, `engine-release.yml` and
@@ -561,6 +581,7 @@ in {
     # `pinned-engine.yml` today, which is the thing the companion change moves
     # and the whole reason the runner below exists.
     domicile = runner {
+      attr = "domicile";
       name = "crux";
       workDir = workDirs.heavy;
       labels = ["crux" "chromium" "gpu"];
@@ -570,6 +591,7 @@ in {
     # `engine-compile-slot.sh` keeps cold builds to one at a time (62G, no
     # swap).  Both live in cprussin/domicile.
     domicile-two = runner {
+      attr = "domicile-two";
       name = "crux-two";
       workDir = workDirs.heavy2;
       labels = ["crux" "chromium" "gpu"];
@@ -582,6 +604,7 @@ in {
     # under two minutes of work, and it was spending hours in front of the tree
     # for no part of the tree.
     domicile-light = runner {
+      attr = "domicile-light";
       name = "crux-light";
       workDir = workDirs.light;
       labels = ["crux-light" "gpu"];
