@@ -181,7 +181,7 @@
     # than letting tank's own `readonly=off` come across with the properties.
     # Receives themselves are unaffected: they run below the ZPL, so the next
     # incremental still lands.
-    zfs send -R -X tank/Cache,tank/Data/cprussin/Private,tank/Data/cprussin/Scratch,tank/Data/frigate -I "$LAST_SNAP" tank@external-backup-$TODAY | zfs recv -Fdu -o readonly=on tank-backup
+    zfs send -R -X tank/Cache,tank/Data/frigate -I "$LAST_SNAP" tank@external-backup-$TODAY | zfs recv -Fdu -o readonly=on tank-backup
     SENT=yes
 
     echo
