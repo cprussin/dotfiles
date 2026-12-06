@@ -22,7 +22,6 @@
     ../../modules/system/devices/ledger
     ../../modules/system/devices/printers
     ../../modules/system/devices/scanners
-    ../../modules/system/podman
 
     ../../modules/ui/direnv
     ../../modules/ui/display-manager

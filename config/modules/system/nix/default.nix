@@ -9,7 +9,7 @@
     inherit (pkgs.stdenv.hostPlatform) system;
   };
   unstable-pkgs-overlay = _: _: {
-    inherit (pkgs-unstable) bitwig-studio zwave-js-server;
+    inherit (pkgs-unstable) zwave-js-server;
 
     # Linux builds only exist from unstable on; drop this once stable has one.
     #
