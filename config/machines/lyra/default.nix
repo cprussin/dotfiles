@@ -400,6 +400,8 @@ in {
         # Portal choices (global shortcuts, screen-cast restore tokens, wallpaper).
         # `domicile-profile` mounts inside it.
         "tank/persisted-state/domicile-state".mountpoint = "/home/${config.primary-user.name}/.local/state/domicile";
+        # GitHub CLI's login: hosts.yml, plus the token unless it's in the keyring.
+        "tank/persisted-state/gh".mountpoint = "/home/${config.primary-user.name}/.config/gh";
         "tank/persisted-state/iwd".mountpoint = "/var/lib/iwd";
         "tank/persisted-state/keyrings".mountpoint = "/home/${config.primary-user.name}/.local/share/keyrings";
         "tank/persisted-state/log".mountpoint = "/var/log";
