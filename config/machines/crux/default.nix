@@ -20,6 +20,7 @@
     ./photos.nix
     ./powerpanel.nix
     ./private.nix
+    ./static-ids.nix
     ./syncthing.nix
     ./vaultwarden.nix
     ./wireguard.nix
