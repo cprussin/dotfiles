@@ -26,6 +26,7 @@ in {
     home = {
       packages = [cfg.package];
       pointerCursor = {
+        enable = true;
         inherit (cfg) name package;
         gtk.enable = true;
       };

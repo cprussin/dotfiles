@@ -2,6 +2,10 @@
   programs = {
     nushell = {
       enable = true;
+      # home.stateVersion 26.11 flips this on.  Keep the old behaviour: the
+      # podman and chromium-build modules assume env.nu sources neither
+      # /etc/set-environment nor hm-session-vars.sh.
+      loadSessionVariables = false;
       extraConfig = ''
         use ${pkgs.nu_scripts}/share/nu_scripts/custom-completions/ack/ack-completions.nu *
         use ${pkgs.nu_scripts}/share/nu_scripts/custom-completions/adb/adb-completions.nu *
