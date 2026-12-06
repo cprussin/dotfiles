@@ -568,7 +568,9 @@
         # the parents are emptied (TemporaryFileSystem below) and this
         # unit's own are bound back in.
         InaccessiblePaths =
-          ["-/secrets"]
+          # /build/tmp is the person's sessions' and the trusted runners'
+          # TMPDIR, 1777: what lands there under umask 0022 is readable.
+          ["-/secrets" "-/build/tmp"]
           ++ lib.concatLists (lib.mapAttrsToList (_: r: [
             "-${r.workDir}"
             "-${runnerTmp r.name}"

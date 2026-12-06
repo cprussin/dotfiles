@@ -118,6 +118,29 @@ class System:
             pass
 
     @contextlib.contextmanager
+    def namespace(self, pid):
+        """The mount namespace of `pid`, held open for the block -- so every
+        command run in it reaches that namespace, whatever becomes of the pid.
+        Never the helper's own: a pid reused by a host process must not turn
+        a mount meant for one unit into a mount on the host."""
+        fd = os.open(f"/proc/{pid}/ns/mnt", os.O_RDONLY | os.O_CLOEXEC)
+        try:
+            if os.fstat(fd).st_ino == os.stat("/proc/self/ns/mnt").st_ino:
+                raise Refused(f"process {pid} is in the host's mount namespace")
+            yield fd
+        finally:
+            os.close(fd)
+
+    def run_in(self, namespace, *argv):
+        done = subprocess.run(
+            ("nsenter", f"--mount=/proc/self/fd/{namespace}", "--", *argv),
+            capture_output=True, text=True, pass_fds=(namespace,),
+        )
+        if done.returncode != 0:
+            raise Refused(f"{argv[0]} failed: {done.stderr.strip()}")
+        return done.stdout
+
+    @contextlib.contextmanager
     def lock(self, path):
         """Held for the block: one request at a time per clone.  The socket
         runs a helper per connection, so two jobs of one pull request can ask
@@ -217,6 +240,14 @@ def tree_snapshots(config, system):
             continue
         snapshots.append((name, slot, pin if PIN.fullmatch(pin) else None, clones not in ("", "-")))
     return snapshots
+
+
+def kept_snapshots(config, system):
+    """Each tree's newest `keep` snapshots: what a clone may stand on."""
+    by_slot = {}
+    for snapshot in tree_snapshots(config, system):
+        by_slot.setdefault(snapshot[1], []).append(snapshot[0])
+    return {name for names in by_slot.values() for name in names[-config.keep :]}
 
 
 def prune(config, system):
@@ -389,23 +420,27 @@ def claim(config, system, caller, key, pin, wanted):
     if not DIGITS.fullmatch(main):
         raise Refused(f"{caller.unit} has no main process")
     target = f"{config.trees_root}/{slot}"
-    system.run(
-        "nsenter", "--target", main, "--mount", "--",
-        "mount", "-t", "zfs", "-o", "nosuid,nodev", dataset, target,
-    )
-    if not chowned:
-        # Until it has finished once, not only on the clone's first use: a
-        # chown that failed partway would otherwise leave the tree half the
-        # trusted user's for good.  `--from` makes a rerun touch only what is
-        # left.
-        uid, gid = system.uid(config.sandbox_user)
-        trusted_uid, _ = system.uid(config.trusted_user)
-        # -h and -P: root changing owners never follows a link.
-        system.run(
-            "nsenter", "--target", main, "--mount", "--",
-            "chown", "-h", "-R", "-P", f"--from={trusted_uid}", f"{uid}:{gid}", target,
-        )
-        system.zfs("set", "domicile:chowned=yes", dataset)
+    with system.namespace(main) as namespace:
+        # Opened, then checked: if the unit is still the same start with the
+        # same main process, the namespace held open is that start's.
+        if (
+            system.unit_property(caller.unit, "InvocationID") != caller.invocation
+            or system.unit_property(caller.unit, "MainPID") != main
+        ):
+            raise Refused(f"{caller.unit} ended while its clone was being mounted")
+        system.run_in(namespace, "mount", "-t", "zfs", "-o", "nosuid,nodev", dataset, target)
+        if not chowned:
+            # Until it has finished once, not only on the clone's first use: a
+            # chown that failed partway would otherwise leave the tree half the
+            # trusted user's for good.  `--from` makes a rerun touch only what
+            # is left.
+            uid, gid = system.uid(config.sandbox_user)
+            trusted_uid, _ = system.uid(config.trusted_user)
+            # -h and -P: root changing owners never follows a link.
+            system.run_in(
+                namespace, "chown", "-h", "-R", "-P", f"--from={trusted_uid}", f"{uid}:{gid}", target,
+            )
+            system.zfs("set", "domicile:chowned=yes", dataset)
     system.write(f"{lease}.target", target + "\n")
     return target
 
@@ -431,20 +466,30 @@ def gc(config, system, caller):
         raise Refused("only root clears clones")
     now = system.now()
     out = system.zfs(
-        "list", "-H", "-p", "-o", "name,creation,domicile:last-used", "-r", "-d", "1", config.sandbox_dataset,
+        "list", "-H", "-p", "-o", "name,creation,domicile:last-used,origin", "-r", "-d", "1", config.sandbox_dataset,
     )
+    kept = kept_snapshots(config, system)
     removed = []
     for line in out.splitlines():
-        name, created, used = (line.split("\t") + ["", ""])[:3]
+        name, created, used, origin = (line.split("\t") + ["", "", ""])[:4]
         key = name.rpartition("/")[2]
         if name == config.sandbox_dataset or not re.fullmatch(r"(pr|run)-[0-9]+", key):
             continue
         with system.lock(key_lock(config, key)):
             if live(system, system.read(lease_path(config, key))):
                 continue
-            if not stale_clone(config, system, now, name, key, created, used):
+            # A clone of a snapshot no longer among its tree's newest is
+            # destroyed even while its pull request is busy: it keeps that
+            # snapshot -- and every block the tree has rewritten since -- held
+            # against the trusted trees' quota.  The next job clones afresh.
+            superseded = origin not in kept
+            if not superseded and not stale_clone(config, system, now, name, key, created, used):
                 continue
-            system.zfs("destroy", name)
+            try:
+                system.zfs("destroy", name)
+            except Refused as error:  # one busy clone is no reason to stop the sweep
+                print(f"left {key}: {error}", file=sys.stderr)
+                continue
             system.remove(lease_path(config, key))
             system.remove(f"{lease_path(config, key)}.target")
             removed.append(key)

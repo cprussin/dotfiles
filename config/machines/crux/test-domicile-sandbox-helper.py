@@ -79,7 +79,9 @@ class Fake:
             for name, props in self.datasets.items():
                 if name == SANDBOX or name.startswith(SANDBOX + "/"):
                     if any("creation" in a for a in args):
-                        rows.append(f"{name}\t{props.get('creation', 0)}\t{props.get('domicile:last-used', '-')}")
+                        rows.append(
+                            f"{name}\t{props.get('creation', 0)}\t{props.get('domicile:last-used', '-')}\t{props.get('origin', '-')}"
+                        )
                     else:
                         rows.append(f"{name}\t{props.get('domicile:slot', '-')}\t{props.get('domicile:chowned', '-')}")
             return "\n".join(rows) + "\n"
@@ -134,6 +136,13 @@ class Fake:
 
     def remove(self, path):
         self.files.pop(path, None)
+
+    @contextlib.contextmanager
+    def namespace(self, pid):
+        yield f"ns-{pid}"
+
+    def run_in(self, namespace, *argv):
+        return self.run("nsenter", namespace, "--", *argv)
 
     @contextlib.contextmanager
     def lock(self, path):
@@ -274,7 +283,7 @@ class Cloning(unittest.TestCase):
         self.assertEqual(target, "/build/trees/tree-0")
         self.assertEqual(self.fake.datasets[f"{SANDBOX}/pr-12"]["origin"], self.a)
         (mount,) = self.mounts()
-        self.assertEqual(mount[:5], ("nsenter", "--target", "4242", "--mount", "--"))
+        self.assertEqual(mount[:3], ("nsenter", "ns-4242", "--"))
         self.assertEqual(mount[-2:], (f"{SANDBOX}/pr-12", "/build/trees/tree-0"))
         chown = [argv for argv in self.fake.ran if "chown" in argv]
         self.assertEqual(len(chown), 1)
@@ -338,6 +347,20 @@ class Cloning(unittest.TestCase):
         self.assertTrue([argv for argv in self.fake.ran if "chown" in argv])
         self.assertEqual(self.fake.datasets[f"{SANDBOX}/pr-12"]["domicile:chowned"], "yes")
 
+    def test_a_unit_that_restarted_meanwhile_gets_no_mount(self):
+        real = self.fake.namespace
+
+        @contextlib.contextmanager
+        def restarted(pid):
+            with real(pid) as namespace:
+                self.fake.units["github-runner-domicile-pr.service"]["InvocationID"] = "6" * 32
+                yield namespace
+
+        self.fake.namespace = restarted
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertEqual(self.mounts(), [])
+
     def test_a_second_step_of_the_same_job_does_not_mount_again(self):
         helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
         helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
@@ -369,6 +392,35 @@ class Clearing(unittest.TestCase):
         fake.files["/run/domicile-sandbox/leases/pr-3"] = f"github-runner-domicile-pr.service {INV['github-runner-domicile-pr.service']}\n"
         removed = helper.gc(CONFIG, fake, helper.Caller(0, None, None))
         self.assertEqual(sorted(removed.split()), ["pr-1", "run-7"])
+
+    def test_a_clone_of_a_superseded_snapshot_goes_so_the_snapshot_can(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        old = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        fake.datasets[f"{SANDBOX}/pr-1"] = {"origin": old, "creation": fake.clock}
+        for _ in range(CONFIG.keep):
+            fake.clock += 60
+            helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        fake.prs = {"1": "open"}
+        self.assertEqual(helper.gc(CONFIG, fake, helper.Caller(0, None, None)), "pr-1")
+        self.assertNotIn(old, [name for name, _ in fake.snapshots])
+
+    def test_a_clone_that_will_not_go_does_not_stop_the_sweep(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        origin = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        for n in ("1", "2"):
+            fake.datasets[f"{SANDBOX}/pr-{n}"] = {"origin": origin, "creation": fake.clock}
+        fake.prs = {"1": "closed", "2": "closed"}
+        real = fake.zfs
+
+        def busy(*args):
+            if args[:2] == ("destroy", f"{SANDBOX}/pr-1"):
+                raise helper.Refused("dataset is busy")
+            return real(*args)
+
+        fake.zfs = busy
+        self.assertEqual(helper.gc(CONFIG, fake, helper.Caller(0, None, None)), "pr-2")
 
     def test_only_root(self):
         with self.assertRaises(helper.Refused):
