@@ -61,7 +61,6 @@ in {
     enable = true;
     alsa.enable = true;
     pulse.enable = true;
-    jack.enable = true;
 
     # Rules apply in order and later ones win, so the dock rule has to follow
     # the general USB rule that it narrows.
