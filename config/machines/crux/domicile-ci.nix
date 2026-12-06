@@ -778,13 +778,23 @@ in {
   # Its group is its own too, so the person's `users` group grants it
   # nothing; `domicile-ci` is what lets it reach the helper's socket and the
   # lock directory.
+  #
+  # PINNED IDS, for static-ids.nix's reason: / is tmpfs, so an unpinned
+  # system user's id is allocated afresh at every boot and moves when the set
+  # of system users changes -- and this one owns the clones on tank-fast and
+  # its runner directories under /build, which would then belong to whoever
+  # got the id.
   users = {
     users.${sandboxUser} = {
       isSystemUser = true;
+      uid = 940;
       group = sandboxUser;
     };
-    groups.${sandboxUser} = {};
-    groups.domicile-ci.members = [sandboxUser];
+    groups.${sandboxUser}.gid = 940;
+    groups.domicile-ci = {
+      gid = 941;
+      members = [sandboxUser];
+    };
   };
 
   # THE NIX DAEMON.  primary-user.nix makes the person a trusted Nix user on
