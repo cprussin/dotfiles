@@ -19,9 +19,9 @@
     ./matrix.nix
     ./nvr.nix
     ./photos.nix
-    ./postgresql-upgrade.nix
     ./powerpanel.nix
     ./private.nix
+    ./static-ids.nix
     ./syncthing.nix
     ./vaultwarden.nix
     ./wireguard.nix

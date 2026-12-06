@@ -373,28 +373,19 @@ in {
         "tank/data/Scratch".mountpoint = "/home/${config.primary-user.name}/Scratch";
         "tank/data/Stardew Valley Saves".mountpoint = "/home/${config.primary-user.name}/.config/StardewValley/Saves";
         "tank/nix".mountpoint = "/nix";
-        "tank/persisted-state/BitwigStudio".mountpoint = "/home/${config.primary-user.name}/.BitwigStudio";
         "tank/persisted-state/Brave-Browser".mountpoint = "/home/${config.primary-user.name}/.config/BraveSoftware/Brave-Browser";
         "tank/persisted-state/Element".mountpoint = "/home/${config.primary-user.name}/.config/Element";
-        "tank/persisted-state/PrismLauncher".mountpoint = "/home/${config.primary-user.name}/.share/PrismLauncher";
         "tank/persisted-state/PrusaSlicer".mountpoint = "/home/${config.primary-user.name}/.config/PrusaSlicer";
         "tank/persisted-state/Slack".mountpoint = "/home/${config.primary-user.name}/.config/Slack";
-        "tank/persisted-state/Steam".mountpoint = "/home/${config.primary-user.name}/.local/share/Steam";
         "tank/persisted-state/TelegramDesktop".mountpoint = "/home/${config.primary-user.name}/.local/share/TelegramDesktop";
         "tank/persisted-state/alsa".mountpoint = "/var/lib/alsa";
-        "tank/persisted-state/argo".mountpoint = "/home/${config.primary-user.name}/.config/argo";
-        # Start-on-login entries, from apps and the Background portal.
-        "tank/persisted-state/autostart".mountpoint = "/home/${config.primary-user.name}/.config/autostart";
         "tank/persisted-state/bluetooth".mountpoint = "/var/lib/bluetooth";
-        "tank/persisted-state/chatgpt-desktop".mountpoint = "/home/${config.primary-user.name}/.config/ChatGPT";
-        "tank/persisted-state/chromium".mountpoint = "/home/${config.primary-user.name}/.config/chromium";
         "tank/persisted-state/claude-code".mountpoint = "/home/${config.primary-user.name}/.claude";
         "tank/persisted-state/claude-desktop".mountpoint = "/home/${config.primary-user.name}/.config/Claude";
         "tank/persisted-state/codex".mountpoint = "/home/${config.primary-user.name}/.codex";
         # The ChatGPT app's Electron data.  Keeps its global shortcut ids
         # stable, so domicile doesn't ask about them again every boot.
         "tank/persisted-state/codex-desktop".mountpoint = "/home/${config.primary-user.name}/.config/Codex";
-        "tank/persisted-state/containers".mountpoint = "/home/${config.primary-user.name}/.local/share/containers";
         "tank/persisted-state/direnv-allow".mountpoint = "/home/${config.primary-user.name}/.local/share/direnv/allow";
         "tank/persisted-state/domicile-profile".mountpoint = "/home/${config.primary-user.name}/.local/state/domicile/profile";
         # Portal choices (global shortcuts, screen-cast restore tokens, wallpaper).
@@ -405,7 +396,6 @@ in {
         "tank/persisted-state/iwd".mountpoint = "/var/lib/iwd";
         "tank/persisted-state/keyrings".mountpoint = "/home/${config.primary-user.name}/.local/share/keyrings";
         "tank/persisted-state/log".mountpoint = "/var/log";
-        "tank/persisted-state/root-containers".mountpoint = "/var/lib/containers";
         "tank/persisted-state/syncthing".mountpoint = "/home/${config.primary-user.name}/.cache/syncthing";
         "tank/persisted-state/syncthing-config".mountpoint = "/home/${config.primary-user.name}/.config/syncthing";
         "tank/persisted-state/secrets" = {
