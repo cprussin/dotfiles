@@ -21,7 +21,6 @@ in {
     # Nothing on the console in front of the splash: no kernel messages below
     # errors, no initrd or udev chatter, and systemd's status only on failure.
     consoleLogLevel = 3;
-    initrd.verbose = false;
     kernelParams = ["quiet" "udev.log_level=3" "systemd.show_status=auto"];
   };
 

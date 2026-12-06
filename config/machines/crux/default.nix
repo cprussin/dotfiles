@@ -18,6 +18,7 @@
     ./matrix.nix
     ./nvr.nix
     ./photos.nix
+    ./postgresql-upgrade.nix
     ./powerpanel.nix
     ./private.nix
     ./syncthing.nix

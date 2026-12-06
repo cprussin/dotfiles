@@ -46,11 +46,39 @@
 (use-package powerline
   :config (setq powerline-height 25))
 
-(use-package powerline-evil
+;; powerline-evil is gone from nixpkgs as of 26.11 (its upstream repository
+;; was deleted), so the two pieces of it used below live here.  The faces keep
+;; its names, which the theme below sets.
+(defvar evil-state)
+(defvar evil-visual-selection)
+(declare-function evil-visual-state-p "evil-states")
+
+(dolist (state '(normal insert visual operator replace motion emacs))
+  (custom-declare-face (intern (format "powerline-evil-%s-face" state))
+                       '((t (:inherit mode-line)))
+                       (format "Powerline face for evil %s state." state)
+                       :group 'powerline))
+
+(defun emacs-rc-powerline-evil-face ()
+  "The powerline face for the current evil state."
+  (let ((face (intern (format "powerline-evil-%s-face" evil-state))))
+    (if (facep face) face 'powerline-active1)))
+
+(defun emacs-rc-powerline-evil-tag ()
+  "The current evil state's name, as the mode line shows it."
+  (concat " "
+          (upcase (symbol-name evil-state))
+          (when (evil-visual-state-p)
+            (pcase evil-visual-selection
+              ('block " BLOCK")
+              ('line " LINE")))
+          " "))
+
+(use-package emacs-rc-powerline-evil
+  :no-require
   :demand
-  :after powerline evil
+  :after (powerline evil)
   :config
-  (setq powerline-evil-tag-style 'verbose)
   (setq-default mode-line-format
                 '("%e"
                   (:eval
@@ -58,7 +86,7 @@
                           (mode-line (if active 'mode-line 'mode-line-inactive))
                           (face1 (if active 'powerline-active1 'powerline-inactive1))
                           (face2 (if active 'powerline-active2 'powerline-inactive2))
-                          (evil-face (if active (powerline-evil-face) 'powerline-inactive1))
+                          (evil-face (if active (emacs-rc-powerline-evil-face) 'powerline-inactive1))
                           (separator-left (intern (format "powerline-%s-%s"
                                                           (powerline-current-separator)
                                                           (car powerline-default-separator-dir))))
@@ -72,7 +100,7 @@
                                              (funcall separator-left mode-line face1)
                                              (powerline-raw mode-line-position face1 'l))))
                           (rhs (append (when evil-mode
-                                         (list (powerline-raw (powerline-evil-tag) evil-face 'l)
+                                         (list (powerline-raw (emacs-rc-powerline-evil-tag) evil-face 'l)
                                                (powerline-raw " " evil-face)
                                                (powerline-raw " " face1)))
                                        (list (powerline-major-mode face1 'l)

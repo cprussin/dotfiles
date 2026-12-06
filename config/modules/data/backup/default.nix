@@ -105,6 +105,9 @@
     sudo cryptsetup close crypt-${config.backupDisk.filenameBase}
   '';
 in {
+  # `borg mount` needs fusermount3, which 26.11 no longer installs by default.
+  programs.fuse.enable = true;
+
   backupDisk.diskId = "usb-WD_Elements_25A3_374E4738314D5A58-0:0";
 
   primary-user.home-manager.home.packages = lib.mkForce [
