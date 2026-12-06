@@ -40,7 +40,6 @@ in {
   };
 
   services = {
-    # 18, from stateVersion 26.11; postgresql-upgrade.nix migrates 17's data.
     postgresql.enable = true;
     nginx = {
       enable = true;
