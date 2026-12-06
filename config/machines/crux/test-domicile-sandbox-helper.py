@@ -56,6 +56,7 @@ class Fake:
         self.prs = {}
         self.locked = []
         self.links = set()
+        self.mounted = ""
         self.fail_chown = False
 
     # System
@@ -142,7 +143,8 @@ class Fake:
         yield f"ns-{pid}"
 
     def run_in(self, namespace, *argv):
-        return self.run("nsenter", namespace, "--", *argv)
+        out = self.run("nsenter", namespace, "--", *argv)
+        return self.mounted if "findmnt" in argv else out
 
     @contextlib.contextmanager
     def lock(self, path):
@@ -360,6 +362,15 @@ class Cloning(unittest.TestCase):
         with self.assertRaises(helper.Refused):
             helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
         self.assertEqual(self.mounts(), [])
+
+    def test_a_retry_after_a_failed_chown_does_not_mount_again(self):
+        self.fake.fail_chown = True
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.fake.fail_chown = False
+        self.fake.mounted = f"{SANDBOX}/pr-12\n"
+        self.assertEqual(helper.clone(CONFIG, self.fake, sandbox(), PIN_A), "/build/trees/tree-0")
+        self.assertEqual(len([m for m in self.mounts() if "findmnt" not in m]), 1)
 
     def test_a_second_step_of_the_same_job_does_not_mount_again(self):
         helper.clone(CONFIG, self.fake, sandbox(), PIN_A)

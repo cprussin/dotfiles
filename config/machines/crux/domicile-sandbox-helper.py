@@ -258,7 +258,10 @@ def prune(config, system):
     for snapshots in by_slot.values():
         for name, _, _, cloned in snapshots[: max(0, len(snapshots) - config.keep)]:
             if not cloned:
-                system.zfs("destroy", name)
+                try:
+                    system.zfs("destroy", name)
+                except Refused as error:  # cloned since it was listed: kept, rightly
+                    print(f"kept {name}: {error}", file=sys.stderr)
 
 
 def snapshot(config, system, caller, slot):
@@ -343,7 +346,9 @@ def live(system, holder):
     unit, invocation = parts
     if system.unit_property(unit, "InvocationID") != invocation:
         return False
-    return system.unit_property(unit, "ActiveState") in ("active", "activating", "reloading")
+    # Deactivating too: a stopping start's processes may still have the clone
+    # mounted.
+    return system.unit_property(unit, "ActiveState") in ("active", "activating", "reloading", "deactivating")
 
 
 def key_lock(config, key):
@@ -428,7 +433,14 @@ def claim(config, system, caller, key, pin, wanted):
             or system.unit_property(caller.unit, "MainPID") != main
         ):
             raise Refused(f"{caller.unit} ended while its clone was being mounted")
-        system.run_in(namespace, "mount", "-t", "zfs", "-o", "nosuid,nodev", dataset, target)
+        # A retry from the same job after a failure below finds the clone
+        # mounted already; mounting it again would stack a second mount.
+        try:
+            mounted = system.run_in(namespace, "findmnt", "-n", "-o", "SOURCE", "--mountpoint", target)
+        except Refused:  # findmnt exits 1 when nothing is mounted there
+            mounted = ""
+        if dataset not in mounted.split():
+            system.run_in(namespace, "mount", "-t", "zfs", "-o", "nosuid,nodev", dataset, target)
         if not chowned:
             # Until it has finished once, not only on the clone's first use: a
             # chown that failed partway would otherwise leave the tree half the
