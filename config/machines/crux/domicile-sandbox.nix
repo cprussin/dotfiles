@@ -54,15 +54,9 @@
 
   socketPath = "/run/domicile-sandbox.sock";
 
-  helperScript = pkgs.writeScript "domicile-sandbox-helper" ''
-    #!${pkgs.python3}/bin/python3
-    ${builtins.readFile ./domicile-sandbox-helper.py}
-  '';
-
   # The client the runners call: `domicile-sandbox clone <pin>`.
-  client = pkgs.writeShellScriptBin "domicile-sandbox" ''
-    exec ${helperScript} ask "$@"
-  '';
+  inherit (import ./domicile-sandbox-client.nix {inherit pkgs;}) client;
+  helperScript = (import ./domicile-sandbox-client.nix {inherit pkgs;}).helper;
 
   helperEnvironment = {
     TREES_DATASET = treesDataset;

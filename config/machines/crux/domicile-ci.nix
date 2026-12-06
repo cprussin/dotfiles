@@ -150,7 +150,63 @@
     heavy = "/build/github-runner";
     heavy2 = "/build/github-runner-2";
     light = "/build/github-runner-light";
+    pr = "/build/github-runner-pr";
+    pr2 = "/build/github-runner-pr-two";
   };
+
+  # THE SANDBOX USER (crux isolation, step 3 of cprussin/domicile's plan).
+  # Every pull request's code runs as this user on the ephemeral `crux-pr`
+  # runners below, never as the person.  It has no home, no Nix trust (nobody
+  # but root has that on crux; see the end of this file), no key, and no write
+  # access to anything under /build but its own runner directories, the shared
+  # lock directory and -- inside its own runner unit only -- the ZFS clone
+  # domicile-sandbox.nix mounts over the tree it asked for.
+  sandboxUser = "domicile-sandbox";
+  sandboxClient = (import ./domicile-sandbox-client.nix {inherit pkgs;}).client;
+
+  # Where both users' CI jobs take the locks they share: the compile slot, the
+  # render node and the tree locks.  Group-owned and setgid, so a lock either
+  # user makes is the group's; the scripts that take them in cprussin/domicile
+  # make them with umask 002.  A sandbox job can still hold a lock too long --
+  # that is a delay, not a way into trusted state.
+  lockDir = "/build/locks";
+
+  # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS -- once this is true.  A
+  # job-started hook fails any job that is not a push to main, a schedule, or
+  # a dispatch from main, so a workflow edit on a branch cannot route pull
+  # request code onto a runner that runs as the person.  It stays off until
+  # cprussin/domicile routes its pull request jobs to `crux-pr` (step 4):
+  # turned on first, it would fail every engine pull request until then.
+  trustedRunnersRefuseOtherJobs = false;
+
+  trustedHook = pkgs.writeShellScript "domicile-trusted-job-started" ''
+    set -eu
+    if [ "''${GITHUB_REPOSITORY:-}" != cprussin/domicile ] || [ "''${GITHUB_REF:-}" != refs/heads/main ]; then
+      echo "::error::this runner runs as the person and takes only cprussin/domicile's main; $GITHUB_REPOSITORY $GITHUB_REF belongs on crux-pr" >&2
+      exit 1
+    fi
+    case "''${GITHUB_EVENT_NAME:-}" in
+      push | schedule | workflow_dispatch) ;;
+      *)
+        echo "::error::this runner takes only pushes, schedules and dispatches on main, not $GITHUB_EVENT_NAME; run it on crux-pr" >&2
+        exit 1
+        ;;
+    esac
+  '';
+
+  # Says which pull request (or run) this start of a sandbox runner is for,
+  # BEFORE any step of the job runs.  domicile-sandbox.nix's helper takes that
+  # once per start, and the runner is ephemeral, so the job cannot rename
+  # itself into another pull request's clone afterwards.
+  sandboxHook = pkgs.writeShellScript "domicile-sandbox-job-started" ''
+    set -eu
+    pr=$(${pkgs.jq}/bin/jq -r '.pull_request.number // 0' "$GITHUB_EVENT_PATH")
+    ${sandboxClient}/bin/domicile-sandbox bind "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$pr" "$GITHUB_RUN_ID"
+  '';
+
+  # Every runner this file declares, by its attribute name -- which is the
+  # name the module gives its state, runtime and log directories.
+  runnerAttrs = ["domicile" "domicile-two" "domicile-light" "domicile-pr" "domicile-pr-two"];
 
   # Each runner's /tmp and /var/tmp; see `serviceOverrides` below.
   runnerTmpRoot = "/build/runner-tmp";
@@ -362,6 +418,7 @@
     name,
     workDir,
     labels,
+    sandbox ? false,
   }: {
     enable = true;
     url = "https://github.com/cprussin/domicile";
@@ -382,10 +439,20 @@
     # start, so the first job after each start pays that -- and the warm-target
     # number would be lower.  39s is the ceiling this buys against, not the
     # saving.
-    ephemeral = false;
+    #
+    # THE SANDBOX RUNNERS ARE, and that is the point of them: each start runs
+    # one job and exits, systemd restarts it, and the module's root
+    # ExecStartPre empties the work directory -- so nothing a pull request's
+    # job leaves, not a process (PrivatePIDs kills the namespace) and not a
+    # file, meets the next job.  Their warm state is the clone
+    # domicile-sandbox.nix keeps per pull request, not the work directory.
+    ephemeral = sandbox;
     replace = true;
 
-    user = config.primary-user.name;
+    user =
+      if sandbox
+      then sandboxUser
+      else config.primary-user.name;
 
     # `nix` is what the engine workflow enters Chromium's own toolchain shell
     # with (`nix-shell "$CHROMIUM/tools/nix/shell.nix"` -- NOT `nix develop`,
@@ -403,16 +470,19 @@
     # One list for both.  The light runner needs none of depot_tools' probes,
     # but a PATH entry it never reads costs nothing and a second list that
     # drifted from this one would cost a session.
-    extraPackages = with pkgs; [
-      curl
-      gawk # `awk` in a `run:` step is otherwise not there
-      jq
-      lsb-release # depot_tools probes it
-      python3
-      which
-      xz
-      zstd # actions/cache silently falls back to gzip without it
-    ];
+    extraPackages = with pkgs;
+      [
+        curl
+        gawk # `awk` in a `run:` step is otherwise not there
+        jq
+        lsb-release # depot_tools probes it
+        python3
+        which
+        xz
+        zstd # actions/cache silently falls back to gzip without it
+      ]
+      # `domicile-sandbox clone <pin>`, for a job that wants a warm tree.
+      ++ lib.optional sandbox sandboxClient;
 
     extraEnvironment = {
       # **Load-bearing, and the reason is in chromium-build.nix**: /tmp is
@@ -421,11 +491,53 @@
       # environment.sessionVariables, which a systemd service does not read --
       # so a runner without this line would link in RAM and the first symptom
       # would be the house's DNS server falling over.
-      TMPDIR = "/build/tmp";
+      #
+      # A sandbox job's is its own directory instead, so nothing it leaves in
+      # a shared /build/tmp waits for a trusted job's predictable name.  It
+      # is named by the /tmp it is bound to, not by its own path: the root
+      # above it is the person's, 0750, and this user cannot walk through it.
+      TMPDIR =
+        if sandbox
+        then "/tmp"
+        else "/build/tmp";
+
+      # The runner runs this before any step of every job.
+      ACTIONS_RUNNER_HOOK_JOB_STARTED =
+        if sandbox
+        then "${sandboxHook}"
+        else if trustedRunnersRefuseOtherJobs
+        then "${trustedHook}"
+        else "";
     };
 
     serviceOverrides =
       hardening
+      // lib.optionalAttrs sandbox {
+        # Its own runner directories and the lock directory, and nothing
+        # else under /build: the trusted trees, the compiler cache and the
+        # other runners' directories stay read-only or out of reach.  The
+        # clone it builds in is mounted into this unit's namespace by the
+        # helper, so it is writable without being listed here.
+        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) lockDir];
+        # The person's runner directories are 0750 and not this user's group,
+        # so they are closed already; these are named as well because a umask
+        # slip there should not be what keeps a pull request out.
+        InaccessiblePaths =
+          ["-/secrets" "-/build/github-runner" "-/build/github-runner-2" "-/build/github-runner-light" "-/build/runner-tmp/crux" "-/build/runner-tmp/crux-two" "-/build/runner-tmp/crux-light"]
+          # THE OTHER RUNNERS' STATE, and above all the other sandbox
+          # runner's, which is the same uid as this one.  Every start of an
+          # ephemeral runner re-registers it, and the module does that by
+          # copying the registration PAT -- Administration on
+          # cprussin/domicile -- into its state directory for the configure
+          # step to read.  A job on the twin runner, as the same user, could
+          # otherwise read it out of that directory while this one starts.
+          ++ lib.concatMap (other: ["-/var/lib/github-runner/${other}" "-/run/github-runner/${other}" "-/var/log/github-runner/${other}"])
+          (lib.remove attr runnerAttrs);
+        # Ephemeral: the listener exits 0 after its one job, and the next
+        # start is what registers it again.
+        Restart = lib.mkForce "always";
+        SupplementaryGroups = ["render" "video" "domicile-ci"];
+      }
       // {
         # /tmp and /var/tmp on disk.  The module's PrivateTmp puts them on the
         # host /tmp, which is tmpfs, and a runner unit lives for many jobs, so
@@ -486,6 +598,15 @@
     after = ["domicile-github-runner-token-key.service" "setup-build-mount.service"];
     unitConfig.RequiresMountsFor = "/build";
   };
+
+  sandboxWiring = let
+    also = ["setup-chromium-trees.service" "domicile-sandbox-dataset.service" "domicile-sandbox.socket"];
+  in
+    wiring
+    // {
+      requires = wiring.requires ++ also;
+      after = wiring.after ++ also;
+    };
 in {
   deployment.keys.domicile-github-runner-token = {
     # A personal access token rather than a runner registration token: the
@@ -531,7 +652,21 @@ in {
       # does instead, as for /build/tmp in chromium-build.nix.
       "d ${runnerTmpRoot} 0750 ${config.primary-user.name} users -"
     ]
-    ++ lib.mapAttrsToList (_: r: "d ${runnerTmp r.name} 0700 ${config.primary-user.name} users 10d") config.services.github-runners;
+    ++ [
+      # The sandbox runners' own, owned by the user they run as.
+      "d ${workDirs.pr} 0750 ${sandboxUser} ${sandboxUser} -"
+      "d ${workDirs.pr2} 0750 ${sandboxUser} ${sandboxUser} -"
+
+      # Setgid and group-writable: a lock either CI user makes is the
+      # group's, so the other can take it once it is free.
+      "d ${lockDir} 2775 root domicile-ci -"
+    ]
+    ++ lib.mapAttrsToList (_: r: "d ${runnerTmp r.name} 0700 ${r.user} ${
+      if r.user == sandboxUser
+      then sandboxUser
+      else "users"
+    } 10d")
+    config.services.github-runners;
 
   systemd.services = {
     # THE HEAVY ONES ALSO WAIT FOR THE TREE POOL, AND THE LIGHT ONE MUST NOT.
@@ -564,6 +699,25 @@ in {
         after = wiring.after ++ ["setup-chromium-trees.service"];
       };
     github-runner-domicile-light = wiring;
+
+    # The sandbox runners wait for the pool for the same reason as the heavy
+    # ones -- the clone they ask for is of a tree slot -- and for the helper's
+    # parent dataset, without which every clone is refused.
+    github-runner-domicile-pr = sandboxWiring;
+    github-runner-domicile-pr-two = sandboxWiring;
+  };
+
+  # A user of its own, with nothing: no home, no login shell, no Nix trust.
+  # Its group is its own too, so the person's `users` group grants it
+  # nothing; `domicile-ci` is what lets it reach the helper's socket and the
+  # lock directory.
+  users = {
+    users.${sandboxUser} = {
+      isSystemUser = true;
+      group = sandboxUser;
+    };
+    groups.${sandboxUser} = {};
+    groups.domicile-ci.members = [sandboxUser];
   };
 
   # THE NIX DAEMON.  primary-user.nix makes the person a trusted Nix user on
@@ -616,6 +770,27 @@ in {
       name = "crux-light";
       workDir = workDirs.light;
       labels = ["crux-light" "gpu"];
+    };
+
+    # Pull requests' engine jobs, as the sandbox user, one job per start.
+    # Not `chromium`: nothing that label routes today may land here by
+    # accident, and cprussin/domicile asks for `crux-pr` by name once it
+    # routes its pull request jobs here.  Two, like the heavy pair, so two
+    # pull requests can build at once; the compile slot still keeps cold
+    # builds to one at a time across all four.
+    domicile-pr = runner {
+      attr = "domicile-pr";
+      name = "crux-pr";
+      workDir = workDirs.pr;
+      labels = ["crux-pr" "gpu"];
+      sandbox = true;
+    };
+    domicile-pr-two = runner {
+      attr = "domicile-pr-two";
+      name = "crux-pr-two";
+      workDir = workDirs.pr2;
+      labels = ["crux-pr" "gpu"];
+      sandbox = true;
     };
   };
 }
