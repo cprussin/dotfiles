@@ -260,7 +260,7 @@ def prune(config, system):
             if not cloned:
                 try:
                     system.zfs("destroy", name)
-                except Refused as error:  # cloned since it was listed: kept, rightly
+                except Refused as error:  # most likely cloned since it was listed
                     print(f"kept {name}: {error}", file=sys.stderr)
 
 
@@ -435,11 +435,13 @@ def claim(config, system, caller, key, pin, wanted):
             raise Refused(f"{caller.unit} ended while its clone was being mounted")
         # A retry from the same job after a failure below finds the clone
         # mounted already; mounting it again would stack a second mount.
+        # findmnt lists every mount stacked there, lowest first, and only the
+        # top one is what the path reaches.
         try:
             mounted = system.run_in(namespace, "findmnt", "-n", "-o", "SOURCE", "--mountpoint", target)
         except Refused:  # findmnt exits 1 when nothing is mounted there
             mounted = ""
-        if dataset not in mounted.split():
+        if mounted.split()[-1:] != [dataset]:
             system.run_in(namespace, "mount", "-t", "zfs", "-o", "nosuid,nodev", dataset, target)
         if not chowned:
             # Until it has finished once, not only on the clone's first use: a

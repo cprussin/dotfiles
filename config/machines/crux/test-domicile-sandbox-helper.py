@@ -372,6 +372,11 @@ class Cloning(unittest.TestCase):
         self.assertEqual(helper.clone(CONFIG, self.fake, sandbox(), PIN_A), "/build/trees/tree-0")
         self.assertEqual(len([m for m in self.mounts() if "findmnt" not in m]), 1)
 
+    def test_a_clone_buried_under_another_mount_is_mounted_again_on_top(self):
+        self.fake.mounted = f"{POOL}/tree-0\n{SANDBOX}/pr-12\nelsewhere\n"
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertEqual(len(self.mounts()), 1)
+
     def test_a_second_step_of_the_same_job_does_not_mount_again(self):
         helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
         helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
