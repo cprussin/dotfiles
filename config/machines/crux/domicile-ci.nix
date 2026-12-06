@@ -167,9 +167,12 @@
   # Where both users' CI jobs take the locks they share: the compile slot and
   # the render node, which are the machine's and not any tree's.  NOT the
   # trusted trees' own locks: a sandbox job builds in its clone and never
-  # takes one.  See the tmpfiles rule below for the modes.  A sandbox job can
-  # still hold a lock too long -- that is a delay, not a way into trusted
-  # state.
+  # takes one.
+  #
+  # flock(1) on files root makes, in a directory only root can write.  Taking
+  # a flock needs only read access, so neither user can create, remove, swap
+  # or link anything here -- and a flock goes when its holder dies, so a
+  # sandbox job can hold one no longer than its unit runs.
   lockDir = "/build/locks";
 
   # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS -- once this is true.  A
@@ -538,12 +541,12 @@
     serviceOverrides =
       hardening
       // lib.optionalAttrs sandbox {
-        # Its own runner directories and the lock directory, and nothing
-        # else under /build: the trusted trees, the compiler cache and the
-        # other runners' directories stay read-only or out of reach.  The
-        # clone it builds in is mounted into this unit's namespace by the
-        # helper, so it is writable without being listed here.
-        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) lockDir];
+        # Its own runner directories, and nothing else under /build: the
+        # trusted trees, the compiler cache, the locks and the other runners'
+        # directories stay read-only or out of reach.  The clone it builds in
+        # is mounted into this unit's namespace by the helper, so it is
+        # writable without being listed here.
+        ReadWritePaths = lib.mkForce [workDir (runnerTmp name)];
         # EVERY OTHER RUNNER'S DIRECTORIES, and above all the other sandbox
         # runner's, which is the same uid as this one, so no mode keeps them
         # apart:
@@ -556,15 +559,28 @@
         # The person's runners are 0750 and not this user's group, so they
         # are closed already; they are listed anyway, because a umask slip
         # there should not be what keeps a pull request out.
+        #
+        # The /build ones are on disk and made by tmpfiles before any runner
+        # starts, so naming them works.  The module's own directories are
+        # not: / is tmpfs, so they are made by each unit as it starts, and
+        # one that did not exist yet when this unit set up its namespace
+        # would simply not be hidden.  So those are not named one by one;
+        # the parents are emptied (TemporaryFileSystem below) and this
+        # unit's own are bound back in.
         InaccessiblePaths =
           ["-/secrets"]
-          ++ lib.concatLists (lib.mapAttrsToList (other: r: [
+          ++ lib.concatLists (lib.mapAttrsToList (_: r: [
             "-${r.workDir}"
             "-${runnerTmp r.name}"
-            "-/var/lib/github-runner/${other}"
-            "-/run/github-runner/${other}"
-            "-/var/log/github-runner/${other}"
           ]) (removeAttrs runnerDirs [attr]));
+        TemporaryFileSystem = [
+          "/var/lib/github-runner:ro"
+          "/run/github-runner:ro"
+          "/var/log/github-runner:ro"
+          # Its own /dev/shm, fresh each start: the host's is shared with
+          # the twin runner's job and outlives this one.
+          "/dev/shm:mode=1777,nosuid,nodev"
+        ];
         # Every start begins with an empty /tmp, as it does an empty work
         # directory: what one pull request's job leaves there is otherwise
         # the next one's to find.  Root, and outside the namespace (`+`),
@@ -584,7 +600,15 @@
         # apart the way PrivateTmp did.  0700 because the runners' UMask is
         # 0022; see the work directories' rules below.
         PrivateTmp = false;
-        BindPaths = ["${runnerTmp name}:/tmp" "${runnerTmp name}:/var/tmp"];
+        BindPaths =
+          ["${runnerTmp name}:/tmp" "${runnerTmp name}:/var/tmp"]
+          # This unit's own module directories, back through the empty
+          # parents the sandbox block above lays over every runner's.
+          ++ lib.optionals sandbox [
+            "/var/lib/github-runner/${attr}"
+            "/run/github-runner/${attr}"
+            "/var/log/github-runner/${attr}"
+          ];
 
         # PID 1 of the namespace PrivatePIDs makes.  systemd forks once after
         # the unshare and puts no reaper of its own there, so the kernel
@@ -636,17 +660,16 @@
     unitConfig.RequiresMountsFor = "/build";
   };
 
-  # `wants`, not `requires`, for the oneshots: they do not remain active, and
-  # an ephemeral runner starts once per job, so `requires` would run each of
-  # them again after every job.  A failed one still shows; the helper refuses
-  # a clone with no parent dataset on its own.
-  sandboxWiring = let
-    also = ["setup-chromium-trees.service" "domicile-sandbox-dataset.service" "domicile-sandbox.socket"];
-  in
+  # Ordered after the pool's units, and not pulling them in: they are
+  # oneshots that do not remain active, and an ephemeral runner starts once
+  # per job, so `requires` or `wants` would run each of them again after
+  # every job.  multi-user.target already starts them at boot and on deploy.
+  # A failed one still shows; the helper refuses a clone with no parent
+  # dataset on its own.
+  sandboxWiring =
     wiring
     // {
-      wants = also;
-      after = wiring.after ++ also;
+      after = wiring.after ++ ["setup-chromium-trees.service" "domicile-sandbox-dataset.service" "domicile-sandbox.socket"];
     };
 in {
   deployment.keys.domicile-github-runner-token = {
@@ -698,12 +721,10 @@ in {
       "d ${workDirs.pr} 0750 ${sandboxUser} ${sandboxUser} -"
       "d ${workDirs.pr2} 0750 ${sandboxUser} ${sandboxUser} -"
 
-      # Setgid and group-writable, so a lock either CI user makes is the
-      # group's; sticky, so neither can remove or rename a lock the other
-      # holds.  The scripts that take locks here make each lock's own
-      # directory without group write, so its owner file cannot be swapped
-      # for a symlink by the other user.
-      "d ${lockDir} 3775 root domicile-ci -"
+      # See `lockDir` above.
+      "d ${lockDir} 0750 root domicile-ci -"
+      "f ${lockDir}/compile-slot 0640 root domicile-ci -"
+      "f ${lockDir}/render-node 0640 root domicile-ci -"
     ]
     ++ lib.mapAttrsToList (_: r: "d ${runnerTmp r.name} 0700 ${r.user} ${
       if r.user == sandboxUser

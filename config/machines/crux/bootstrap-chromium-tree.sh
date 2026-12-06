@@ -39,6 +39,12 @@ if [ ! -x "$depot/gclient" ] || [ ! -f "$depot/python3_bin_reldir.txt" ]; then
   exit 1
 fi
 
+# Where staging lived before each slot was a dataset of its own.  A tree an
+# earlier version left there is charged against the same quota, and nothing
+# else will ever collect it.  The unit runs one firing at a time, so no sync is
+# writing there now.  On a symlink, `rm -rf` removes only the link.
+rm -rf "$ROOT/bootstrap"
+
 # ONE SLOT PER FIRING, and the first empty one. Two syncs at once is 194G
 # against a quota with room for one, and there is no hurry: the timer comes
 # back tomorrow.
@@ -46,6 +52,7 @@ target=""
 seen=0
 linked=0
 dirty=0
+unmounted=0
 for slot in "$trees"/*; do
   # `-d` follows a symlink, so a slot that is one would pass the emptiness
   # pre-flight by pointing somewhere empty, take the whole sync, and then fail
@@ -56,6 +63,15 @@ for slot in "$trees"/*; do
   fi
   if [ ! -d "$slot" ]; then continue; fi
   seen=$((seen + 1))
+  # Each slot is a dataset of its own, mounted by setup-chromium-trees.service.
+  # Not mounted -- that unit failed, say -- the slot is a directory on the
+  # parent dataset, and a sync there would be 97G the mount later hides while
+  # the quota still counts it.
+  if ! mountpoint -q "$slot"; then
+    unmounted=$((unmounted + 1))
+    echo "$slot is not mounted; setup-chromium-trees.service has not mounted its dataset." >&2
+    continue
+  fi
   if [ -d "$slot/src" ]; then continue; fi
 
   # A SLOT WITH NO CHECKOUT NEED NOT BE EMPTY, and the difference is hours.
@@ -120,7 +136,7 @@ if [ -z "$target" ]; then
   # but the pool is short of what it should be and only a person can mend it.
   # Saying "every slot holds a checkout" over one would be false about the very
   # slot that is the problem.
-  if [ "$linked" -gt 0 ] || [ "$dirty" -gt 0 ]; then
+  if [ "$linked" -gt 0 ] || [ "$dirty" -gt 0 ] || [ "$unmounted" -gt 0 ]; then
     echo "no slot under $trees can be filled: every one either holds a" >&2
     echo "checkout already or wants the mending named above." >&2
     exit 1
@@ -179,12 +195,6 @@ for slot in "$trees"/*; do
   fi
   rm -rf "$slot/.bootstrap"
 done
-
-# Where staging lived before each slot was a dataset of its own.  A tree an
-# earlier version left there is charged against the same quota, and nothing
-# else will ever collect it.  The unit runs one firing at a time, so no sync is
-# writing there now.  On a symlink, `rm -rf` removes only the link.
-rm -rf "$ROOT/bootstrap"
 
 work="$staging"
 

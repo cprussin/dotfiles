@@ -55,6 +55,7 @@ class Fake:
         self.free = 300 * helper.GIB
         self.prs = {}
         self.locked = []
+        self.links = set()
         self.fail_chown = False
 
     # System
@@ -122,6 +123,12 @@ class Fake:
     def read(self, path):
         return self.files.get(path)
 
+    def read_owned(self, path, uid):
+        assert uid == 1000
+        if path in self.links:
+            raise helper.Refused(f"{path} is not a plain file")
+        return self.files.get(path)
+
     def write(self, path, text):
         self.files[path] = text
 
@@ -165,6 +172,14 @@ class Snapshots(unittest.TestCase):
         name = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
         self.assertEqual(fake.snapshots, [[name, PIN_A]])
         self.assertTrue(name.startswith(f"{POOL}/tree-0@ci-"))
+
+    def test_a_stamp_that_is_a_link_is_refused(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        fake.links.add("/build/trees/tree-0/.domicile-series-stamp")
+        with self.assertRaises(helper.Refused):
+            helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        self.assertEqual(fake.snapshots, [])
 
     def test_a_sandbox_runner_cannot_snapshot(self):
         with self.assertRaises(helper.Refused):

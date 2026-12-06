@@ -26,6 +26,7 @@ import contextlib
 import fcntl
 import signal
 import socket
+import stat
 import struct
 import subprocess
 import sys
@@ -85,6 +86,23 @@ class System:
                 return handle.read()
         except (FileNotFoundError, NotADirectoryError):
             return None
+
+    def read_owned(self, path, uid):
+        """A file in a tree, read as root: only a regular file, owned by the
+        user who owns the tree, and never through a link -- or a stamp could
+        be pointed at a root-only file and copied into a world-readable ZFS
+        property."""
+        try:
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+        except OSError as error:
+            raise Refused(f"{path} is not a plain file: {error.strerror}") from error
+        with os.fdopen(fd) as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_uid != uid:
+                raise Refused(f"{path} is not a plain file of the tree's owner")
+            return handle.read(4096)
 
     def write(self, path, text):
         os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
@@ -174,8 +192,8 @@ def slot_dataset(config, slot):
     return f"{config.pool_dataset}/{slot}"
 
 
-def stamp(system, path, pattern):
-    text = system.read(path)
+def stamp(system, path, pattern, uid):
+    text = system.read_owned(path, uid)
     if text is None:
         return None
     first = (text.splitlines() or [""])[0].strip()
@@ -220,11 +238,12 @@ def snapshot(config, system, caller, slot):
     if system.zfs("list", "-H", "-o", "name", dataset).strip() != dataset:
         raise Refused(f"{dataset} is not a dataset")
     tree = f"{config.trees_root}/{slot}"
+    owner, _ = system.uid(config.trusted_user)
     properties = []
-    pin = stamp(system, f"{tree}/.domicile-synced-pin", PIN)
+    pin = stamp(system, f"{tree}/.domicile-synced-pin", PIN, owner)
     if pin is not None:
         properties += ["-o", f"domicile:pin={pin}"]
-    series = stamp(system, f"{tree}/.domicile-series-stamp", STAMP)
+    series = stamp(system, f"{tree}/.domicile-series-stamp", STAMP, owner)
     if series is not None:
         properties += ["-o", f"domicile:series={series}"]
     label = "ci-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(system.now()))

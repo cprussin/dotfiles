@@ -72,7 +72,9 @@ fixture() { # name free-bytes gclient-body -- echoes the root
   mkdir -p "$root/bin" "$root/depot_tools"
   printf '#!/bin/sh\necho %s\n' "$2" >"$root/bin/zfs"
   printf '#!/bin/sh\n%s\n' "$3" >"$root/bin/gclient"
-  chmod +x "$root/bin/zfs" "$root/bin/gclient"
+  # Every slot reads as mounted unless a case says otherwise.
+  printf '#!/bin/sh\nexit 0\n' >"$root/bin/mountpoint"
+  chmod +x "$root/bin/zfs" "$root/bin/gclient" "$root/bin/mountpoint"
   cp "$root/bin/gclient" "$root/depot_tools/gclient"
   chmod +x "$root/depot_tools/gclient"
   : >"$root/depot_tools/python3_bin_reldir.txt"
@@ -311,6 +313,17 @@ rc=$?
 is    "succeeds"                "0" "$rc"
 check "the orphan is gone"      "no" "$(exists "$r/trees/tree-2/.bootstrap")"
 check "and the slot is filled"  "filled $r/trees/tree-1" "$out"
+
+echo "a slot whose dataset is not mounted is not filled"
+r="$(fixture unmounted $ROOM 'mkdir -p src; echo RAN-THE-SYNC')"
+mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1"
+# shellcheck disable=SC2016 # $2 is the stub's own argument
+printf '#!/bin/sh\n[ "$2" != "%s" ]\n' "$r/trees/tree-1" >"$r/bin/mountpoint"
+out="$(run "$r")"
+rc=$?
+check "says it is not mounted" "$r/trees/tree-1 is not mounted" "$out"
+is    "fails"                  "1" "$rc"
+check "syncs nothing"          "no" "$(printf '%s' "$out" | grep -q RAN-THE-SYNC && echo yes || echo no)"
 
 echo "a tree staged where staging used to live is collected"
 r="$(fixture oldstage $ROOM 'mkdir -p src; echo synced')"

@@ -90,9 +90,12 @@ in {
         SocketUser = "root";
         SocketGroup = "domicile-ci";
         SocketMode = "0660";
-        # One request at a time per caller is all the runners make; this only
-        # bounds a job that opens connections in a loop.
-        MaxConnections = 8;
+        # One request at a time per caller is all the runners make; these only
+        # bound a job that opens connections in a loop.  Per source is per
+        # uid on a unix socket, so the sandbox user cannot take the trusted
+        # runners' share.
+        MaxConnections = 16;
+        MaxConnectionsPerSource = 4;
       };
     };
 
@@ -107,7 +110,7 @@ in {
           StandardOutput = "socket";
           StandardError = "journal";
           # A first clone's chown walks a whole tree: minutes, not hours.
-          TimeoutStartSec = "30min";
+          RuntimeMaxSec = "30min";
           RuntimeDirectory = "domicile-sandbox";
           RuntimeDirectoryPreserve = true;
           RuntimeDirectoryMode = "0700";
