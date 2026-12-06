@@ -72,7 +72,9 @@ fixture() { # name free-bytes gclient-body -- echoes the root
   mkdir -p "$root/bin" "$root/depot_tools"
   printf '#!/bin/sh\necho %s\n' "$2" >"$root/bin/zfs"
   printf '#!/bin/sh\n%s\n' "$3" >"$root/bin/gclient"
-  chmod +x "$root/bin/zfs" "$root/bin/gclient"
+  # Every slot reads as mounted unless a case says otherwise.
+  printf '#!/bin/sh\nexit 0\n' >"$root/bin/mountpoint"
+  chmod +x "$root/bin/zfs" "$root/bin/gclient" "$root/bin/mountpoint"
   cp "$root/bin/gclient" "$root/depot_tools/gclient"
   chmod +x "$root/depot_tools/gclient"
   : >"$root/depot_tools/python3_bin_reldir.txt"
@@ -90,7 +92,7 @@ out="$(run "$r")"
 check "says which slot it filled"   "filled $r/trees/tree-1"  "$out"
 check "the slot holds a checkout"   "yes"  "$(exists "$r/trees/tree-1/src")"
 check "the populated slot is left"  "yes"  "$(exists "$r/trees/tree-0/src")"
-check "nothing is left staged"      "no"   "$(exists "$r/bootstrap/tree-1")"
+check "nothing is left staged"      "no"   "$(exists "$r/trees/tree-1/.bootstrap")"
 check "the solution is not managed" '"managed": False' "$(cat "$r/trees/tree-1/.gclient")"
 # The pool reads a stamp-less slot as carrying no pin, which is what makes it
 # the one the next repin takes rather than tree-0.
@@ -126,7 +128,7 @@ rc=$?
 is "fails"                           "1" "$rc"
 check "the slot is still empty"      "no"  "$(exists "$r/trees/tree-1/src")"
 check "the slot is still a slot"     "yes" "$(exists "$r/trees/tree-1")"
-check "what it got is left on disk"  "yes" "$(exists "$r/bootstrap/tree-1/src")"
+check "what it got is left on disk"  "yes" "$(exists "$r/trees/tree-1/.bootstrap/src")"
 
 echo "an unbootstrapped depot_tools is refused by name"
 r="$(fixture nodepot $ROOM 'echo RAN-THE-SYNC')"
@@ -211,7 +213,7 @@ rc=$?
 nonzero "fails"        "$rc"
 check   "syncs nothing" "no" "$(printf '%s' "$out" | grep -q RAN-THE-SYNC && echo yes || echo no)"
 check   "publishes nothing" "no" "$(exists "$r/trees/tree-1/src")"
-check   "stages nothing"    "no" "$(exists "$r/bootstrap")"
+check   "stages nothing"    "no" "$(exists "$r/trees/tree-1/.bootstrap")"
 
 # Nothing uses a symlinked slot -- not this, and not engine-tree-pool.sh, whose
 # `slots()` is a `find -type d` -- so the pool is quietly smaller than
@@ -250,9 +252,9 @@ check "fills the real slot" "filled $r/trees/tree-2" "$out"
 echo "what a died sync left behind is thrown away, not resumed"
 r="$(fixture stale $ROOM 'mkdir -p src; echo synced')"
 mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1" \
-  "$r/bootstrap/tree-1/src/third_party/_gclient_angle_dead" \
-  "$r/bootstrap/tree-1/_bad_scm/gclient_root/srcXXXX"
-printf 'stale\n' >"$r/bootstrap/tree-1/.gclient"
+  "$r/trees/tree-1/.bootstrap/src/third_party/_gclient_angle_dead" \
+  "$r/trees/tree-1/.bootstrap/_bad_scm/gclient_root/srcXXXX"
+printf 'stale\n' >"$r/trees/tree-1/.bootstrap/.gclient"
 out="$(run "$r")"
 rc=$?
 is    "succeeds"                   "0" "$rc"
@@ -276,7 +278,7 @@ mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1"
 # way.
 cat >"$r/bin/zfs" <<ZFS
 #!/bin/sh
-if [ -e "$r/bootstrap/tree-1/src" ]; then
+if [ -e "$r/trees/tree-1/.bootstrap/src" ]; then
   echo $((20 * 1024 * 1024 * 1024))
 else
   echo $((120 * 1024 * 1024 * 1024))
@@ -285,7 +287,7 @@ ZFS
 chmod +x "$r/bin/zfs"
 first="$(run "$r")"
 check "the first firing died"       "the network went away" "$first"
-check "and left what it had"        "yes" "$(exists "$r/bootstrap/tree-1/src")"
+check "and left what it had"        "yes" "$(exists "$r/trees/tree-1/.bootstrap/src")"
 
 # Second firing. Read before the wipe it sees 20G and refuses for ever; wiped
 # first it sees 120G, which is the truth.
@@ -300,28 +302,47 @@ check "and it fills the slot"      "filled $r/trees/tree-1" "$second"
 check "what the first left is gone" "no" "$(exists "$r/trees/tree-1/src/third_party")"
 
 
-# Round seven: the wipe is the whole staging directory, not this slot's entry.
-# A firing takes one slot, so a tree staged for another is one nothing comes
-# back for -- and the mv -T refusal leaves exactly that.
-echo "a tree staged for another slot is collected too"
+# Every empty slot's staging is wiped, not only the one this firing takes. A
+# firing takes one slot, so a tree staged in another is one nothing comes back
+# for until that slot is picked -- and the room check is charged for it.
+echo "a tree staged in another empty slot is collected too"
 r="$(fixture orphan $ROOM 'mkdir -p src; echo synced')"
-mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1" "$r/bootstrap/tree-9/src/big"
+mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1" "$r/trees/tree-2/.bootstrap/src/big"
 out="$(run "$r")"
 rc=$?
 is    "succeeds"                "0" "$rc"
-check "the orphan is gone"      "no" "$(exists "$r/bootstrap/tree-9")"
+check "the orphan is gone"      "no" "$(exists "$r/trees/tree-2/.bootstrap")"
 check "and the slot is filled"  "filled $r/trees/tree-1" "$out"
 
+echo "a slot whose dataset is not mounted is not filled"
+r="$(fixture unmounted $ROOM 'mkdir -p src; echo RAN-THE-SYNC')"
+mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1"
+# shellcheck disable=SC2016 # $2 is the stub's own argument
+printf '#!/bin/sh\n[ "$2" != "%s" ]\n' "$r/trees/tree-1" >"$r/bin/mountpoint"
+out="$(run "$r")"
+rc=$?
+check "says it is not mounted" "$r/trees/tree-1 is not mounted" "$out"
+is    "fails"                  "1" "$rc"
+check "syncs nothing"          "no" "$(printf '%s' "$out" | grep -q RAN-THE-SYNC && echo yes || echo no)"
+
+echo "a tree staged where staging used to live is collected"
+r="$(fixture oldstage $ROOM 'mkdir -p src; echo synced')"
+mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1" "$r/bootstrap/src/big"
+out="$(run "$r")"
+rc=$?
+is    "succeeds"               "0" "$rc"
+check "the old staging is gone" "no" "$(exists "$r/bootstrap")"
+
 # Staged through a symlink the bytes are on another dataset: the room check
-# asks about the wrong disk, and mv -T becomes a cross-device recursive copy,
-# which puts a src/ in the slot while it is still being written.
+# asks about the wrong disk, and the publish becomes a cross-device recursive
+# copy, which puts a src/ in the slot while it is still being written.
 echo "a staging directory that is a symlink is refused"
 r="$(fixture stagelink $ROOM 'mkdir -p src; echo RAN-THE-SYNC')"
 mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1" "$r/elsewhere"
-ln -s "$r/elsewhere" "$r/bootstrap"
+ln -s "$r/elsewhere" "$r/trees/tree-1/.bootstrap"
 out="$(run "$r")"
 rc=$?
-check "says it is a symlink" "$r/bootstrap is a symlink" "$out"
+check "says it is a symlink" "$r/trees/tree-1/.bootstrap is a symlink" "$out"
 is    "fails"                "1" "$rc"
 check "syncs nothing"        "no" "$(printf '%s' "$out" | grep -q RAN-THE-SYNC && echo yes || echo no)"
 

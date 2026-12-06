@@ -11,6 +11,7 @@
     ./claude-agent.nix
     ./dns.nix
     ./domicile-ci.nix
+    ./domicile-sandbox.nix
     ./domicile-tty.nix
     ./dynamic-dns.nix
     ./home-assistant.nix

@@ -1,6 +1,7 @@
 {
   lib,
   bash,
+  python3,
   statix,
   deadnix,
   alejandra,
@@ -22,6 +23,10 @@ lib.mkCli "cli" {
     # it runs unattended for hours and fills 97G, so its decisions are checked
     # rather than read.  statix and deadnix see Nix and nothing else.
     crux-tree-bootstrap = "${bash}/bin/bash ${./config/machines/crux/test-bootstrap-chromium-tree.sh} ${./config/machines/crux/bootstrap-chromium-tree.sh}";
+
+    # The root helper that hands sandboxed CI jobs their clones: every request
+    # it refuses is a way out of the sandbox, so those are checked too.
+    crux-sandbox-helper = "${python3}/bin/python3 ${./config/machines/crux/test-domicile-sandbox-helper.py} ${./config/machines/crux/domicile-sandbox-helper.py}";
   };
 
   fix = {

@@ -4,7 +4,7 @@
 # the why is written down. Two seams, both so the test has neither a /build nor
 # a zpool and does not want one:
 #
-#   BUILD_ROOT   the directory holding trees/, bootstrap/ and depot_tools/
+#   BUILD_ROOT   the directory holding trees/ and depot_tools/
 #   POOL         the zpool whose <pool>/chromium dataset is asked for room
 #
 # No shebang: chromium-build.nix reads this file into `writeShellScript`, which
@@ -15,7 +15,6 @@ ROOT="${BUILD_ROOT:-/build}"
 POOL="${POOL:-tank-fast}"
 
 trees="$ROOT/trees"
-staging="$ROOT/bootstrap"
 depot="$ROOT/depot_tools"
 
 # A tree is 97G, measured. chromium-build.nix's header carries the run. It is a
@@ -40,6 +39,12 @@ if [ ! -x "$depot/gclient" ] || [ ! -f "$depot/python3_bin_reldir.txt" ]; then
   exit 1
 fi
 
+# Where staging lived before each slot was a dataset of its own.  A tree an
+# earlier version left there is charged against the same quota, and nothing
+# else will ever collect it.  The unit runs one firing at a time, so no sync is
+# writing there now.  On a symlink, `rm -rf` removes only the link.
+rm -rf "$ROOT/bootstrap"
+
 # ONE SLOT PER FIRING, and the first empty one. Two syncs at once is 194G
 # against a quota with room for one, and there is no hurry: the timer comes
 # back tomorrow.
@@ -47,6 +52,7 @@ target=""
 seen=0
 linked=0
 dirty=0
+unmounted=0
 for slot in "$trees"/*; do
   # `-d` follows a symlink, so a slot that is one would pass the emptiness
   # pre-flight by pointing somewhere empty, take the whole sync, and then fail
@@ -57,6 +63,15 @@ for slot in "$trees"/*; do
   fi
   if [ ! -d "$slot" ]; then continue; fi
   seen=$((seen + 1))
+  # Each slot is a dataset of its own, mounted by setup-chromium-trees.service.
+  # Not mounted -- that unit failed, say -- the slot is a directory on the
+  # parent dataset, and a sync there would be 97G the mount later hides while
+  # the quota still counts it.
+  if ! mountpoint -q "$slot"; then
+    unmounted=$((unmounted + 1))
+    echo "$slot is not mounted; setup-chromium-trees.service has not mounted its dataset." >&2
+    continue
+  fi
   if [ -d "$slot/src" ]; then continue; fi
 
   # A SLOT WITH NO CHECKOUT NEED NOT BE EMPTY, and the difference is hours.
@@ -75,6 +90,8 @@ for slot in "$trees"/*; do
   # one place `set -e` is suspended, so the silence of an unreadable slot would
   # read as an empty one.
   contents=$(ls -A "$slot")
+  # Except what a died firing staged inside it, which this one throws away.
+  contents=$(printf '%s\n' "$contents" | sed '/^\.bootstrap$/d')
   if [ -n "$contents" ]; then
     dirty=$((dirty + 1))
     {
@@ -119,7 +136,7 @@ if [ -z "$target" ]; then
   # but the pool is short of what it should be and only a person can mend it.
   # Saying "every slot holds a checkout" over one would be false about the very
   # slot that is the problem.
-  if [ "$linked" -gt 0 ] || [ "$dirty" -gt 0 ]; then
+  if [ "$linked" -gt 0 ] || [ "$dirty" -gt 0 ] || [ "$unmounted" -gt 0 ]; then
     echo "no slot under $trees can be filled: every one either holds a" >&2
     echo "checkout already or wants the mending named above." >&2
     exit 1
@@ -128,12 +145,17 @@ if [ -z "$target" ]; then
   exit 0
 fi
 
-# STAGED OUTSIDE THE POOL, AND THIS IS THE LOAD-BEARING PART.
+# STAGED WHERE THE POOL CANNOT SEE IT, AND THIS IS THE LOAD-BEARING PART.
 # engine-tree-pool.sh calls a slot usable the moment it holds a src/, and
 # PREFERS one carrying no pin -- so a sync writing straight into the slot would
 # be handed to a build within minutes of creating src/, hours before it is a
 # tree. Under $staging the pool cannot see it, and the rename at the end is
 # what publishes it.
+#
+# INSIDE THE SLOT, because each slot is a ZFS dataset of its own
+# (chromium-build.nix), so a rename into it from anywhere else would be a
+# 97G cross-device copy that puts src/ there half written. `.bootstrap` is not
+# `src`, so the pool does not see it.
 #
 # EVERY FIRING STARTS FROM NOTHING. Keeping what a died sync left looks free
 # and is not: gclient clones the solution into a sibling temp directory and
@@ -151,30 +173,30 @@ fi
 # margin makes every firing afterwards refuse for exactly the bytes it is about
 # to delete, for ever. Wiped first, `available` is the truth.
 #
-# AND IT IS THE WHOLE DIRECTORY, not this slot's entry in it. A firing takes
-# one slot, so a tree staged for a DIFFERENT slot is one nothing comes back
-# for -- and the `mv -T` refusal at the end leaves exactly that, by name. Left
-# alone it is 97G no firing deletes and every firing is charged for: the same
+# AND EVERY EMPTY SLOT'S, not only this one's. A firing takes one slot, so a
+# tree staged in a DIFFERENT slot is one nothing comes back for until that
+# slot is picked. Left alone it is 97G every firing is charged for: the same
 # wedge, one slot over. There is never a second staged tree to protect, because
 # the unit is a oneshot that takes one slot at a time.
 #
-# A SYMLINK HERE WOULD UNDO BOTH, and the tmpfiles rule that declares this
-# directory does not stop one: systemd-tmpfiles' `d` leaves an existing symlink
-# alone. Staged through a link the bytes are on another dataset, so the check
+# A SYMLINK HERE WOULD UNDO BOTH, and nothing else stops one being put there. Staged through a link the bytes are on another dataset, so the check
 # below asks about the wrong disk -- and `mv -T` becomes a cross-device
 # recursive COPY, which puts a `src/` into the slot while it is still being
 # written. That is the half-synced tree handed to a build that the staging
 # exists to prevent.
-if [ -L "$staging" ]; then
-  echo "$staging is a symlink, and staging must be a real directory in $ROOT:" >&2
-  echo "the free-space check asks about this dataset, and the publish is a" >&2
-  echo "rename within it.  Remove the link; the tmpfiles rule remakes the" >&2
-  echo "directory on the next deploy." >&2
-  exit 1
-fi
+staging="$target/.bootstrap"
+for slot in "$trees"/*; do
+  [ -d "$slot" ] && [ ! -L "$slot" ] && [ ! -d "$slot/src" ] || continue
+  if [ -L "$slot/.bootstrap" ]; then
+    echo "$slot/.bootstrap is a symlink, and staging must be a real directory in" >&2
+    echo "its slot: the free-space check asks about this dataset, and the publish" >&2
+    echo "is a rename within it.  Remove the link." >&2
+    exit 1
+  fi
+  rm -rf "$slot/.bootstrap"
+done
 
-work="$staging/$(basename "$target")"
-rm -rf "$staging"
+work="$staging"
 
 # Refused here rather than found out as EDQUOT four hours in, which is the
 # bargain setup-chromium-trees.service's quota check already makes.
@@ -245,24 +267,27 @@ if [ ! -d "$work/src" ]; then
   exit 1
 fi
 
-# An intra-dataset rename, so it is instant and nothing is ever half visible.
+# Renames within the slot's dataset, so each is instant. `src` goes LAST: it is
+# what makes the pool call the slot usable, so everything beside it is already
+# in place when it appears.
 #
 # The slot was empty when this started, so reaching a failure here means
 # something else wrote into it during the sync. Said out loud, because the bare
 # coreutils message is the cryptic failure the pre-flight above exists to stop
 # anyone getting.
-rmdir "$target" || {
-  echo "$target could not be removed -- coreutils names the reason above -- so" >&2
-  echo "the tree staged in $work cannot be published into it.  Clear whatever" >&2
-  echo "is holding the slot; the next firing syncs again from nothing." >&2
-  exit 1
+publish() { # entry
+  mv -T "$work/$1" "$target/$1" || {
+    echo "the rename of $work/$1 onto $target/$1 failed -- coreutils names the" >&2
+    echo "reason above.  Clear whatever is in the slot beside $work; the next" >&2
+    echo "firing syncs again from nothing." >&2
+    exit 1
+  }
 }
-mv -T "$work" "$target" || {
-  echo "the rename of $work onto $target failed -- coreutils names the reason" >&2
-  echo "above.  The slot has already been removed to make room for it, so the" >&2
-  echo "tree is in $work and the slot is gone: setup-chromium-trees.service" >&2
-  echo "remakes the slot on the next deploy, and the firing after that syncs" >&2
-  echo "into it again." >&2
-  exit 1
-}
+for entry in "$work"/* "$work"/.[!.]* "$work"/..?*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  entry=$(basename "$entry")
+  [ "$entry" = src ] || publish "$entry"
+done
+publish src
+rmdir "$work"
 echo "filled $target"
