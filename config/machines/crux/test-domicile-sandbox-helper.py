@@ -6,6 +6,7 @@ No zpool, no systemd and no root: `Fake` stands in for `System` and keeps the
 datasets, snapshots, units and files the helper asks about in dictionaries.
 """
 
+import contextlib
 import importlib.util
 import os
 import sys
@@ -53,10 +54,14 @@ class Fake:
         self.clock = 1_800_000_000
         self.free = 300 * helper.GIB
         self.prs = {}
+        self.locked = []
+        self.fail_chown = False
 
     # System
     def run(self, *argv):
         self.ran.append(argv)
+        if self.fail_chown and "chown" in argv:
+            raise helper.Refused("chown failed")
         return ""
 
     def zfs(self, *args):
@@ -75,7 +80,7 @@ class Fake:
                     if any("creation" in a for a in args):
                         rows.append(f"{name}\t{props.get('creation', 0)}\t{props.get('domicile:last-used', '-')}")
                     else:
-                        rows.append(f"{name}\t{props.get('domicile:slot', '-')}")
+                        rows.append(f"{name}\t{props.get('domicile:slot', '-')}\t{props.get('domicile:chowned', '-')}")
             return "\n".join(rows) + "\n"
         if verb == "list":
             name = args[-1]
@@ -122,6 +127,11 @@ class Fake:
 
     def remove(self, path):
         self.files.pop(path, None)
+
+    @contextlib.contextmanager
+    def lock(self, path):
+        self.locked.append(path)
+        yield
 
     def unit_property(self, unit, name):
         return self.units.get(unit, {}).get(name, "")
@@ -286,6 +296,32 @@ class Cloning(unittest.TestCase):
             helper.clone(CONFIG, self.fake, other, PIN_A)
         self.fake.units["github-runner-domicile-pr.service"]["ActiveState"] = "inactive"
         self.assertEqual(helper.clone(CONFIG, self.fake, other, PIN_A), "/build/trees/tree-0")
+
+    def test_the_clone_is_claimed_before_the_chown_finishes(self):
+        # A first clone's chown takes minutes; a second job of the same pull
+        # request asking meanwhile must be refused, not mounted beside it.
+        self.fake.fail_chown = True
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        other = sandbox("github-runner-domicile-pr-two.service")
+        helper.bind(CONFIG, self.fake, other, "cprussin/domicile", "pull_request", "12", "101")
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, other, PIN_A)
+
+    def test_every_clone_and_every_gc_holds_the_pull_requests_lock(self):
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertEqual(self.fake.locked, ["/run/domicile-sandbox/locks/pr-12"])
+
+    def test_a_chown_that_failed_is_finished_by_the_next_clone(self):
+        self.fake.fail_chown = True
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertNotEqual(self.fake.datasets[f"{SANDBOX}/pr-12"].get("domicile:chowned"), "yes")
+        self.fake.fail_chown = False
+        self.fake.ran.clear()
+        self.assertEqual(helper.clone(CONFIG, self.fake, sandbox(), PIN_A), "/build/trees/tree-0")
+        self.assertTrue([argv for argv in self.fake.ran if "chown" in argv])
+        self.assertEqual(self.fake.datasets[f"{SANDBOX}/pr-12"]["domicile:chowned"], "yes")
 
     def test_a_second_step_of_the_same_job_does_not_mount_again(self):
         helper.clone(CONFIG, self.fake, sandbox(), PIN_A)

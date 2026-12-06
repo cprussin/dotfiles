@@ -164,11 +164,12 @@
   sandboxUser = "domicile-sandbox";
   sandboxClient = (import ./domicile-sandbox-client.nix {inherit pkgs;}).client;
 
-  # Where both users' CI jobs take the locks they share: the compile slot, the
-  # render node and the tree locks.  Group-owned and setgid, so a lock either
-  # user makes is the group's; the scripts that take them in cprussin/domicile
-  # make them with umask 002.  A sandbox job can still hold a lock too long --
-  # that is a delay, not a way into trusted state.
+  # Where both users' CI jobs take the locks they share: the compile slot and
+  # the render node, which are the machine's and not any tree's.  NOT the
+  # trusted trees' own locks: a sandbox job builds in its clone and never
+  # takes one.  See the tmpfiles rule below for the modes.  A sandbox job can
+  # still hold a lock too long -- that is a delay, not a way into trusted
+  # state.
   lockDir = "/build/locks";
 
   # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS -- once this is true.  A
@@ -204,9 +205,33 @@
     ${sandboxClient}/bin/domicile-sandbox bind "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$pr" "$GITHUB_RUN_ID"
   '';
 
-  # Every runner this file declares, by its attribute name -- which is the
-  # name the module gives its state, runtime and log directories.
-  runnerAttrs = ["domicile" "domicile-two" "domicile-light" "domicile-pr" "domicile-pr-two"];
+  # Every runner this file declares: its attribute name -- which is the name
+  # the module gives its state, runtime and log directories -- and the
+  # registration name and work directory `services.github-runners` below
+  # gives it.  Kept here so a sandbox runner can hide every other one's
+  # directories without a hand-written list to drift.
+  runnerDirs = {
+    domicile = {
+      name = "crux";
+      workDir = workDirs.heavy;
+    };
+    domicile-two = {
+      name = "crux-two";
+      workDir = workDirs.heavy2;
+    };
+    domicile-light = {
+      name = "crux-light";
+      workDir = workDirs.light;
+    };
+    domicile-pr = {
+      name = "crux-pr";
+      workDir = workDirs.pr;
+    };
+    domicile-pr-two = {
+      name = "crux-pr-two";
+      workDir = workDirs.pr2;
+    };
+  };
 
   # Each runner's /tmp and /var/tmp; see `serviceOverrides` below.
   runnerTmpRoot = "/build/runner-tmp";
@@ -519,20 +544,32 @@
         # clone it builds in is mounted into this unit's namespace by the
         # helper, so it is writable without being listed here.
         ReadWritePaths = lib.mkForce [workDir (runnerTmp name) lockDir];
-        # The person's runner directories are 0750 and not this user's group,
-        # so they are closed already; these are named as well because a umask
-        # slip there should not be what keeps a pull request out.
+        # EVERY OTHER RUNNER'S DIRECTORIES, and above all the other sandbox
+        # runner's, which is the same uid as this one, so no mode keeps them
+        # apart:
+        # - its work directory holds the other pull request's checkout, with
+        #   that job's GITHUB_TOKEN in .git/config for as long as it runs;
+        # - its /tmp is that job's;
+        # - its state directory holds, for a moment at every start, the
+        #   registration PAT -- Administration on cprussin/domicile -- that
+        #   the module copies there for the configure step.
+        # The person's runners are 0750 and not this user's group, so they
+        # are closed already; they are listed anyway, because a umask slip
+        # there should not be what keeps a pull request out.
         InaccessiblePaths =
-          ["-/secrets" "-/build/github-runner" "-/build/github-runner-2" "-/build/github-runner-light" "-/build/runner-tmp/crux" "-/build/runner-tmp/crux-two" "-/build/runner-tmp/crux-light"]
-          # THE OTHER RUNNERS' STATE, and above all the other sandbox
-          # runner's, which is the same uid as this one.  Every start of an
-          # ephemeral runner re-registers it, and the module does that by
-          # copying the registration PAT -- Administration on
-          # cprussin/domicile -- into its state directory for the configure
-          # step to read.  A job on the twin runner, as the same user, could
-          # otherwise read it out of that directory while this one starts.
-          ++ lib.concatMap (other: ["-/var/lib/github-runner/${other}" "-/run/github-runner/${other}" "-/var/log/github-runner/${other}"])
-          (lib.remove attr runnerAttrs);
+          ["-/secrets"]
+          ++ lib.concatLists (lib.mapAttrsToList (other: r: [
+            "-${r.workDir}"
+            "-${runnerTmp r.name}"
+            "-/var/lib/github-runner/${other}"
+            "-/run/github-runner/${other}"
+            "-/var/log/github-runner/${other}"
+          ]) (removeAttrs runnerDirs [attr]));
+        # Every start begins with an empty /tmp, as it does an empty work
+        # directory: what one pull request's job leaves there is otherwise
+        # the next one's to find.  Root, and outside the namespace (`+`),
+        # because the directory is bound in only once the unit starts.
+        ExecStartPre = ["+${pkgs.findutils}/bin/find -H ${runnerTmp name} -mindepth 1 -delete"];
         # Ephemeral: the listener exits 0 after its one job, and the next
         # start is what registers it again.
         Restart = lib.mkForce "always";
@@ -599,12 +636,16 @@
     unitConfig.RequiresMountsFor = "/build";
   };
 
+  # `wants`, not `requires`, for the oneshots: they do not remain active, and
+  # an ephemeral runner starts once per job, so `requires` would run each of
+  # them again after every job.  A failed one still shows; the helper refuses
+  # a clone with no parent dataset on its own.
   sandboxWiring = let
     also = ["setup-chromium-trees.service" "domicile-sandbox-dataset.service" "domicile-sandbox.socket"];
   in
     wiring
     // {
-      requires = wiring.requires ++ also;
+      wants = also;
       after = wiring.after ++ also;
     };
 in {
@@ -657,9 +698,12 @@ in {
       "d ${workDirs.pr} 0750 ${sandboxUser} ${sandboxUser} -"
       "d ${workDirs.pr2} 0750 ${sandboxUser} ${sandboxUser} -"
 
-      # Setgid and group-writable: a lock either CI user makes is the
-      # group's, so the other can take it once it is free.
-      "d ${lockDir} 2775 root domicile-ci -"
+      # Setgid and group-writable, so a lock either CI user makes is the
+      # group's; sticky, so neither can remove or rename a lock the other
+      # holds.  The scripts that take locks here make each lock's own
+      # directory without group write, so its owner file cannot be swapped
+      # for a symlink by the other user.
+      "d ${lockDir} 3775 root domicile-ci -"
     ]
     ++ lib.mapAttrsToList (_: r: "d ${runnerTmp r.name} 0700 ${r.user} ${
       if r.user == sandboxUser

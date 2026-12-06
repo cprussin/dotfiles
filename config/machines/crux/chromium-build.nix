@@ -191,20 +191,6 @@ in {
       # does, hence the age.
       "d ${buildRoot}/tmp 1777 root root 10d"
 
-      # Where bootstrap-chromium-tree.service stages a checkout before renaming
-      # it into a slot.  Declared rather than left to that unit's `mkdir -p`,
-      # so the directory is this file's like every other thing under
-      # ${buildRoot}.
-      #
-      # It does NOT stop somebody putting a symlink there: `d` leaves an
-      # existing one alone rather than replacing it, and the status that would
-      # report it is swallowed by SuccessExitStatus below.  The script refuses
-      # a symlinked staging directory itself, for that reason.
-      #
-      # No age: the unit clears staging at the start of every firing, and a
-      # sweep on a timer could take one mid-sync.
-      "d ${buildRoot}/bootstrap 0755 ${config.primary-user.name} users -"
-
       "d ${ccacheDir} 0755 ${config.primary-user.name} users -"
       # The same owner as ${buildRoot} itself: systemd-tmpfiles refuses to
       # descend from a user-owned directory into a root-owned one ("unsafe path
@@ -512,13 +498,17 @@ in {
             # which is why it is one slot at a time and checked for room
             # first.  Refused while that slot's tree lock is held, for the
             # adoption's reason above.  A move killed partway is redone from
-            # the start on the next run: the marker is written only after the
-            # copy finished.
+            # the start on the next run.  What says the copy FINISHED is a
+            # property on the dataset, set only once `cp` returned, and not a
+            # file inside it: after a reboot the dataset is not mounted yet, and
+            # a marker file there would read as missing -- which, during the
+            # minutes `rm -rf` of the old copy takes, would destroy the finished
+            # copy and redo it from a half-deleted original.
             for slot in $(seq 0 ${toString (treeCount - 1)}); do
               dir="$trees/tree-$slot"
               old="$trees/.tree-$slot.old"
               ds="${pool}/chromium/tree-$slot"
-              if [ -e "$old" ] && [ ! -e "$dir/.domicile-dataset-move-done" ]; then
+              if [ -e "$old" ] && [ "$(zfs get -H -o value domicile:moved "$ds" 2>/dev/null || true)" != yes ]; then
                 # A copy that died: start the dataset over.
                 if zfs list -H -o name "$ds" >/dev/null 2>&1; then
                   zfs unmount "$ds" 2>/dev/null || true
@@ -527,13 +517,16 @@ in {
                 rmdir "$dir" 2>/dev/null || true
               fi
               if ! zfs list -H -o name "$ds" >/dev/null 2>&1; then
-                if [ -e "${buildRoot}/.domicile-tree-lock-tree-$slot" ]; then
-                  echo "${buildRoot}/.domicile-tree-lock-tree-$slot is held, so $dir may be" >&2
-                  echo "building and moving it into a dataset is not safe.  If no engine" >&2
-                  echo "job is running, the lock is stale (a deploy restarting the runner" >&2
-                  echo "leaves one):  rm -rf ${buildRoot}/.domicile-tree-lock-tree-$slot" >&2
-                  exit 1
-                fi
+                # The slot's own lock, and the pool-wide one from before the
+                # pool, which may reset any tree.
+                for lock in "${buildRoot}/.domicile-tree-lock-tree-$slot" "${buildRoot}/.domicile-tree-lock"; do
+                  if [ -e "$lock" ]; then
+                    echo "$lock is held, so $dir may be building and moving it into" >&2
+                    echo "a dataset is not safe.  If no engine job is running, the lock is" >&2
+                    echo "stale (a deploy restarting the runner leaves one):  rm -rf $lock" >&2
+                    exit 1
+                  fi
+                done
                 if [ ! -e "$old" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
                   need=$(du -s -B1 "$dir" | cut -f1)
                   avail=$(zfs get -Hp -o value available ${pool}/chromium)
@@ -552,7 +545,7 @@ in {
                 if [ -e "$old" ]; then
                   echo "moving $dir into $ds"
                   cp -a --reflink=always "$old/." "$dir/"
-                  touch "$dir/.domicile-dataset-move-done"
+                  zfs set domicile:moved=yes "$ds"
                 fi
               fi
               if ! mountpoint -q "$dir"; then
@@ -561,7 +554,6 @@ in {
               if [ -e "$old" ]; then
                 rm -rf "$old"
               fi
-              rm -f "$dir/.domicile-dataset-move-done"
             done
 
             # The slot directories and the link, NOT what is inside them.  A

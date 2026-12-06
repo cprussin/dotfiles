@@ -312,6 +312,14 @@ is    "succeeds"                "0" "$rc"
 check "the orphan is gone"      "no" "$(exists "$r/trees/tree-2/.bootstrap")"
 check "and the slot is filled"  "filled $r/trees/tree-1" "$out"
 
+echo "a tree staged where staging used to live is collected"
+r="$(fixture oldstage $ROOM 'mkdir -p src; echo synced')"
+mkdir -p "$r/trees/tree-0/src" "$r/trees/tree-1" "$r/bootstrap/src/big"
+out="$(run "$r")"
+rc=$?
+is    "succeeds"               "0" "$rc"
+check "the old staging is gone" "no" "$(exists "$r/bootstrap")"
+
 # Staged through a symlink the bytes are on another dataset: the room check
 # asks about the wrong disk, and the publish becomes a cross-device recursive
 # copy, which puts a src/ in the slot while it is still being written.

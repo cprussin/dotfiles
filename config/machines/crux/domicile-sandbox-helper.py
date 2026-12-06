@@ -22,6 +22,9 @@ one; run it with `python3 test-domicile-sandbox-helper.py`.
 import json
 import os
 import re
+import contextlib
+import fcntl
+import signal
 import socket
 import struct
 import subprocess
@@ -38,6 +41,9 @@ SNAPSHOT_NAME = re.compile(r"^ci-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$")
 STAMP = re.compile(r"^[A-Za-z0-9._:+/=-]{1,200}$")
 
 GIB = 1024 * 1024 * 1024
+
+# socket(7); Python names it only on some builds.
+SO_PEERPIDFD = getattr(socket, "SO_PEERPIDFD", 77)
 
 
 class Refused(Exception):
@@ -92,6 +98,16 @@ class System:
             os.unlink(path)
         except FileNotFoundError:
             pass
+
+    @contextlib.contextmanager
+    def lock(self, path):
+        """Held for the block: one request at a time per clone.  The socket
+        runs a helper per connection, so two jobs of one pull request can ask
+        at once."""
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "a") as handle:
+            fcntl.flock(handle, fcntl.LOCK_EX)
+            yield
 
     def unit_property(self, unit, name):
         return self.run("systemctl", "show", "--property", name, "--value", unit).strip()
@@ -280,11 +296,20 @@ def live(system, holder):
     return system.unit_property(unit, "ActiveState") in ("active", "activating", "reloading")
 
 
+def key_lock(config, key):
+    return f"{config.state_dir}/locks/{key}"
+
+
 def clone(config, system, caller, pin, wanted=None):
     require_sandbox(config, system, caller)
     if not PIN.fullmatch(pin):
         raise Refused(f"{pin!r} is not a Chromium pin")
     key = bound_key(config, system, caller)
+    with system.lock(key_lock(config, key)):
+        return claim(config, system, caller, key, pin, wanted)
+
+
+def claim(config, system, caller, key, pin, wanted):
     lease = lease_path(config, key)
     holder = system.read(lease)
     me = f"{caller.unit} {caller.invocation}"
@@ -295,14 +320,23 @@ def clone(config, system, caller, pin, wanted=None):
         mounted = system.read(f"{lease}.target")
         if mounted:
             return mounted.strip()
+    # Claimed BEFORE the clone, the mount and the chown -- minutes, for a
+    # first clone -- so a second job of this pull request is refused rather
+    # than mounting the same clone beside it.  A failure below leaves the
+    # claim with this start, which is what a retry from the same job wants;
+    # it lapses when the start ends.
+    system.remove(f"{lease}.target")
+    system.write(lease, me + "\n")
 
     dataset = f"{config.sandbox_dataset}/{key}"
-    existing = system.zfs("list", "-H", "-o", "name,domicile:slot", "-r", "-d", "1", config.sandbox_dataset)
-    slot = None
+    existing = system.zfs(
+        "list", "-H", "-o", "name,domicile:slot,domicile:chowned", "-r", "-d", "1", config.sandbox_dataset,
+    )
+    slot, chowned = None, False
     for line in existing.splitlines():
-        name, _, value = line.partition("\t")
+        name, value, done = (line.split("\t") + ["", ""])[:3]
         if name == dataset:
-            slot = value
+            slot, chowned = value, done == "yes"
     fresh = slot is None
     if fresh:
         snapshots = tree_snapshots(config, system)
@@ -340,21 +374,37 @@ def clone(config, system, caller, pin, wanted=None):
         "nsenter", "--target", main, "--mount", "--",
         "mount", "-t", "zfs", "-o", "nosuid,nodev", dataset, target,
     )
-    if fresh:
+    if not chowned:
+        # Until it has finished once, not only on the clone's first use: a
+        # chown that failed partway would otherwise leave the tree half the
+        # trusted user's for good.  `--from` makes a rerun touch only what is
+        # left.
         uid, gid = system.uid(config.sandbox_user)
         trusted_uid, _ = system.uid(config.trusted_user)
-        # -h and -P: a clone fresh from a trusted snapshot holds nothing the
-        # job wrote, but root changing owners never follows a link.
+        # -h and -P: root changing owners never follows a link.
         system.run(
             "nsenter", "--target", main, "--mount", "--",
             "chown", "-h", "-R", "-P", f"--from={trusted_uid}", f"{uid}:{gid}", target,
         )
+        system.zfs("set", "domicile:chowned=yes", dataset)
     system.write(f"{lease}.target", target + "\n")
-    system.write(lease, me + "\n")
     return target
 
 
 # --- clearing up ------------------------------------------------------------------
+
+
+def stale_clone(config, system, now, name, key, created, used):
+    last = int(used) if used.isdigit() else int(created)
+    if now - last > config.idle_days * 86400:
+        return True
+    if key.startswith("run-"):
+        return now - int(created) > config.run_days * 86400
+    try:
+        return system.pull_request_state(config.repository, key[3:]) != "open"
+    except Exception as error:  # the network is a reason to wait, not to fail
+        print(f"left {key}: could not ask GitHub ({error})", file=sys.stderr)
+        return False
 
 
 def gc(config, system, caller):
@@ -370,18 +420,11 @@ def gc(config, system, caller):
         key = name.rpartition("/")[2]
         if name == config.sandbox_dataset or not re.fullmatch(r"(pr|run)-[0-9]+", key):
             continue
-        if live(system, system.read(lease_path(config, key))):
-            continue
-        last = int(used) if used.isdigit() else int(created)
-        stale = now - last > config.idle_days * 86400
-        if key.startswith("run-"):
-            stale = stale or now - int(created) > config.run_days * 86400
-        elif not stale:
-            try:
-                stale = system.pull_request_state(config.repository, key[3:]) != "open"
-            except Exception as error:  # the network is a reason to wait, not to fail
-                print(f"left {key}: could not ask GitHub ({error})", file=sys.stderr)
-        if stale:
+        with system.lock(key_lock(config, key)):
+            if live(system, system.read(lease_path(config, key))):
+                continue
+            if not stale_clone(config, system, now, name, key, created, used):
+                continue
             system.zfs("destroy", name)
             system.remove(lease_path(config, key))
             system.remove(f"{lease_path(config, key)}.target")
@@ -413,12 +456,21 @@ def serve():
     config = Config(os.environ)
     system = System()
     connection = socket.socket(fileno=0)
+    # A caller that connects and says nothing would otherwise hold one of the
+    # socket's few connections for good.
+    connection.settimeout(10)
     uid, pid = None, None
     try:
         creds = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
         pid, uid, _ = struct.unpack("3i", creds)
+        # The peer as a process, not a number: its pid could be reused by
+        # another unit's process between here and reading its cgroup.  Still
+        # alive after the read means the cgroup read was its own.
+        pidfd = connection.getsockopt(socket.SOL_SOCKET, SO_PEERPIDFD)
         line = connection.makefile("r").readline(4096)
         caller = caller_of(system, uid, pid)
+        signal.pidfd_send_signal(pidfd, 0)
+        os.close(pidfd)
         print(f"{caller.unit or 'root'} (uid {uid}) asks: {line.strip()}", file=sys.stderr)
         reply = "ok " + handle(config, system, caller, line)
     except Refused as error:

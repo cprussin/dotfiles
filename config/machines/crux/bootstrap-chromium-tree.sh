@@ -163,9 +163,7 @@ fi
 # wedge, one slot over. There is never a second staged tree to protect, because
 # the unit is a oneshot that takes one slot at a time.
 #
-# A SYMLINK HERE WOULD UNDO BOTH, and the tmpfiles rule that declares this
-# directory does not stop one: systemd-tmpfiles' `d` leaves an existing symlink
-# alone. Staged through a link the bytes are on another dataset, so the check
+# A SYMLINK HERE WOULD UNDO BOTH, and nothing else stops one being put there. Staged through a link the bytes are on another dataset, so the check
 # below asks about the wrong disk -- and `mv -T` becomes a cross-device
 # recursive COPY, which puts a `src/` into the slot while it is still being
 # written. That is the half-synced tree handed to a build that the staging
@@ -181,6 +179,12 @@ for slot in "$trees"/*; do
   fi
   rm -rf "$slot/.bootstrap"
 done
+
+# Where staging lived before each slot was a dataset of its own.  A tree an
+# earlier version left there is charged against the same quota, and nothing
+# else will ever collect it.  The unit runs one firing at a time, so no sync is
+# writing there now.  On a symlink, `rm -rf` removes only the link.
+rm -rf "$ROOT/bootstrap"
 
 work="$staging"
 
