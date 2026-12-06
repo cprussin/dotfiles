@@ -300,9 +300,11 @@ in {
         # instead; this one needs half of coreutils, so the list is shorter.
         # `zfs` is for the quota check, which is the one thing here that asks
         # the pool a question rather than the filesystem.
-        path = [pkgs.coreutils config.boot.zfs.package];
+        path = [pkgs.coreutils pkgs.util-linux config.boot.zfs.package];
         serviceConfig = {
           Type = "oneshot";
+          # The one-time move into datasets copies two trees; see below.
+          TimeoutStartSec = "infinity";
 
           # No RemainAfterExit, for setup-build-mount.service's reason: a
           # oneshot that goes back to inactive is pulled in afresh by every
@@ -488,6 +490,79 @@ in {
             elif [ ! -e "$link" ]; then
               ln -s "$trees/tree-0" "$link"
             fi
+
+            # EACH SLOT IS A DATASET OF ITS OWN, ${pool}/chromium/tree-N,
+            # mounted at its slot.  That is what lets domicile-sandbox.nix
+            # snapshot one tree after a trusted build and hand a sandboxed job
+            # a clone of it: ZFS snapshots and clones are per dataset, and a
+            # clone of the whole of ${pool}/chromium would carry the compiler
+            # cache, /build/tmp and the runner work directories with it.
+            #
+            # canmount=noauto, mounted here, because ${buildRoot} itself is a
+            # legacy mount that nofail lets come up late: zfs-mount.service
+            # mounting a slot before it would put the tree on the tmpfs root,
+            # under the mount.  This unit runs after ${buildRoot} is checked and
+            # on every boot and deploy, so this is where they come up.
+            #
+            # THE MOVE INTO ONE HAPPENS ONCE PER SLOT, and it is a COPY: a
+            # directory cannot become a dataset.  `cp --reflink=always` shares
+            # the blocks (block cloning; engine-tree-pool.sh's refresh relies
+            # on it already), so the pool barely notices -- but the QUOTA
+            # charges the copy at full size until the old directory is gone,
+            # which is why it is one slot at a time and checked for room
+            # first.  Refused while that slot's tree lock is held, for the
+            # adoption's reason above.  A move killed partway is redone from
+            # the start on the next run: the marker is written only after the
+            # copy finished.
+            for slot in $(seq 0 ${toString (treeCount - 1)}); do
+              dir="$trees/tree-$slot"
+              old="$trees/.tree-$slot.old"
+              ds="${pool}/chromium/tree-$slot"
+              if [ -e "$old" ] && [ ! -e "$dir/.domicile-dataset-move-done" ]; then
+                # A copy that died: start the dataset over.
+                if zfs list -H -o name "$ds" >/dev/null 2>&1; then
+                  zfs unmount "$ds" 2>/dev/null || true
+                  zfs destroy "$ds"
+                fi
+                rmdir "$dir" 2>/dev/null || true
+              fi
+              if ! zfs list -H -o name "$ds" >/dev/null 2>&1; then
+                if [ -e "${buildRoot}/.domicile-tree-lock-tree-$slot" ]; then
+                  echo "${buildRoot}/.domicile-tree-lock-tree-$slot is held, so $dir may be" >&2
+                  echo "building and moving it into a dataset is not safe.  If no engine" >&2
+                  echo "job is running, the lock is stale (a deploy restarting the runner" >&2
+                  echo "leaves one):  rm -rf ${buildRoot}/.domicile-tree-lock-tree-$slot" >&2
+                  exit 1
+                fi
+                if [ ! -e "$old" ] && [ -n "$(ls -A "$dir" 2>/dev/null)" ]; then
+                  need=$(du -s -B1 "$dir" | cut -f1)
+                  avail=$(zfs get -Hp -o value available ${pool}/chromium)
+                  if [ "$avail" -lt $((need + 20 * 1024 * 1024 * 1024)) ]; then
+                    echo "$dir holds $((need / 1024 / 1024 / 1024))G and ${pool}/chromium has" >&2
+                    echo "$((avail / 1024 / 1024 / 1024))G free under its quota.  Moving it into a dataset" >&2
+                    echo "is charged at full size until the old copy is gone; raise the" >&2
+                    echo "quota for the move, or free space, and deploy again." >&2
+                    exit 1
+                  fi
+                  mv -T "$dir" "$old"
+                fi
+                mkdir -p "$dir"
+                zfs create -o canmount=noauto -o mountpoint="$dir" "$ds"
+                zfs mount "$ds"
+                if [ -e "$old" ]; then
+                  echo "moving $dir into $ds"
+                  cp -a --reflink=always "$old/." "$dir/"
+                  touch "$dir/.domicile-dataset-move-done"
+                fi
+              fi
+              if ! mountpoint -q "$dir"; then
+                zfs mount "$ds"
+              fi
+              if [ -e "$old" ]; then
+                rm -rf "$old"
+              fi
+              rm -f "$dir/.domicile-dataset-move-done"
+            done
 
             # The slot directories and the link, NOT what is inside them.  A
             # tree holds several million files and a recursive chown over it on

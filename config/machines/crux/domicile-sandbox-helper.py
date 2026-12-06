@@ -1,0 +1,453 @@
+"""The root helper that keeps domicile's CI sandbox apart from its trusted trees.
+
+Run by domicile-sandbox.nix, which is where the why is written down: one
+connection per request on a unix socket only the CI users can reach, one line
+in, lines out, the last one `ok <value>` or `error <reason>`.
+
+Who is asking is never taken from the request.  It is the kernel's: the
+socket's peer credentials give a uid and a pid, the pid's cgroup names the
+systemd unit it runs in, and that unit's InvocationID tells one start of it
+from the next.  The request only says what is wanted.
+
+  snapshot <slot>              a trusted runner, after building in a tree
+  bind <repo> <event> <pr> <run>  a sandbox runner's job-started hook, once
+  clone <pin> [<snapshot>]     a sandbox job, after its hook bound it
+  gc                           root, from the timer
+
+No shebang: domicile-sandbox.nix wraps it with the interpreter.  Every outside
+effect goes through `System`, so the test drives the decisions against a fake
+one; run it with `python3 test-domicile-sandbox-helper.py`.
+"""
+
+import json
+import os
+import re
+import socket
+import struct
+import subprocess
+import sys
+import time
+import urllib.request
+
+SLOT = re.compile(r"^tree-[0-9]+$")
+PIN = re.compile(r"^[0-9a-f]{40}$")
+DIGITS = re.compile(r"^[1-9][0-9]{0,15}$")
+SNAPSHOT_NAME = re.compile(r"^ci-[0-9]{8}T[0-9]{6}Z(-[0-9]+)?$")
+# What a stamp may carry into a ZFS user property.  A stamp is written by a
+# trusted build, but it is read off a disk and so is checked like anything else.
+STAMP = re.compile(r"^[A-Za-z0-9._:+/=-]{1,200}$")
+
+GIB = 1024 * 1024 * 1024
+
+
+class Refused(Exception):
+    """A request this helper will not carry out; the message goes to the caller."""
+
+
+class Config:
+    def __init__(self, env):
+        self.pool_dataset = env["TREES_DATASET"]  # e.g. tank-fast/chromium
+        self.sandbox_dataset = env["SANDBOX_DATASET"]  # e.g. tank-fast/domicile-sandbox
+        self.trees_root = env["TREES_ROOT"]  # e.g. /build/trees
+        self.trusted_user = env["TRUSTED_USER"]
+        self.sandbox_user = env["SANDBOX_USER"]
+        self.trusted_units = set(env["TRUSTED_UNITS"].split())
+        self.sandbox_units = set(env["SANDBOX_UNITS"].split())
+        self.state_dir = env["STATE_DIR"]
+        self.repository = env["REPOSITORY"]
+        self.min_free = int(env.get("MIN_FREE_GIB", "100")) * GIB
+        self.keep = int(env.get("KEEP_SNAPSHOTS", "2"))
+        self.idle_days = int(env.get("IDLE_DAYS", "7"))
+        self.run_days = int(env.get("RUN_DAYS", "1"))
+
+
+class System:
+    """Everything outside this process.  The test replaces it."""
+
+    def run(self, *argv):
+        done = subprocess.run(argv, capture_output=True, text=True)
+        if done.returncode != 0:
+            raise Refused(f"{argv[0]} {argv[1] if len(argv) > 1 else ''} failed: {done.stderr.strip()}")
+        return done.stdout
+
+    def zfs(self, *args):
+        return self.run("zfs", *args)
+
+    def read(self, path):
+        try:
+            with open(path) as handle:
+                return handle.read()
+        except (FileNotFoundError, NotADirectoryError):
+            return None
+
+    def write(self, path, text):
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        temp = f"{path}.new"
+        with open(temp, "w") as handle:
+            handle.write(text)
+        os.replace(temp, path)
+
+    def remove(self, path):
+        try:
+            os.unlink(path)
+        except FileNotFoundError:
+            pass
+
+    def unit_property(self, unit, name):
+        return self.run("systemctl", "show", "--property", name, "--value", unit).strip()
+
+    def uid(self, user):
+        import pwd
+
+        entry = pwd.getpwnam(user)
+        return entry.pw_uid, entry.pw_gid
+
+    def now(self):
+        return time.time()
+
+    def pull_request_state(self, repository, number):
+        request = urllib.request.Request(
+            f"https://api.github.com/repos/{repository}/pulls/{number}",
+            headers={"Accept": "application/vnd.github+json", "User-Agent": "crux-sandbox-gc"},
+        )
+        with urllib.request.urlopen(request, timeout=30) as response:
+            return json.load(response)["state"]
+
+
+class Caller:
+    def __init__(self, uid, unit, invocation):
+        self.uid = uid
+        self.unit = unit
+        self.invocation = invocation
+
+
+def caller_of(system, uid, pid):
+    """The unit a peer runs in, from its cgroup, and which start of that unit.
+
+    Only a process directly in a unit's own cgroup counts: a job cannot make
+    cgroups of its own (nothing is delegated to these units), so a deeper path
+    is not one of them.
+    """
+    if uid == 0:
+        return Caller(0, None, None)
+    cgroups = system.read(f"/proc/{pid}/cgroup") or ""
+    match = re.search(r"^0::/system\.slice/([A-Za-z0-9@._-]+\.service)$", cgroups, re.M)
+    if match is None:
+        raise Refused("this socket answers only the CI runner units")
+    unit = match.group(1)
+    invocation = system.unit_property(unit, "InvocationID")
+    if not re.fullmatch(r"[0-9a-f]{32}", invocation):
+        raise Refused(f"{unit} has no invocation")
+    return Caller(uid, unit, invocation)
+
+
+def require_trusted(config, system, caller):
+    if caller.unit not in config.trusted_units or caller.uid != system.uid(config.trusted_user)[0]:
+        raise Refused("only a trusted runner may do that")
+
+
+def require_sandbox(config, system, caller):
+    if caller.unit not in config.sandbox_units or caller.uid != system.uid(config.sandbox_user)[0]:
+        raise Refused("only a sandbox runner may do that")
+
+
+# --- snapshots of the trusted trees --------------------------------------------
+
+
+def slot_dataset(config, slot):
+    return f"{config.pool_dataset}/{slot}"
+
+
+def stamp(system, path, pattern):
+    text = system.read(path)
+    if text is None:
+        return None
+    first = (text.splitlines() or [""])[0].strip()
+    return first if pattern.fullmatch(first) else None
+
+
+def tree_snapshots(config, system):
+    """Every CI snapshot of every tree, oldest first: (name, slot, pin, clones)."""
+    out = system.zfs(
+        "list", "-H", "-p", "-t", "snapshot", "-r", "-d", "2", "-s", "createtxg",
+        "-o", "name,domicile:pin,clones", config.pool_dataset,
+    )
+    snapshots = []
+    for line in out.splitlines():
+        name, pin, clones = (line.split("\t") + ["", ""])[:3]
+        dataset, _, label = name.partition("@")
+        slot = dataset.rpartition("/")[2]
+        if dataset != slot_dataset(config, slot) or not SLOT.fullmatch(slot):
+            continue
+        if not SNAPSHOT_NAME.fullmatch(label):
+            continue
+        snapshots.append((name, slot, pin if PIN.fullmatch(pin) else None, clones not in ("", "-")))
+    return snapshots
+
+
+def prune(config, system):
+    """Keep each tree's newest `keep` snapshots and any a clone still stands on."""
+    by_slot = {}
+    for snapshot in tree_snapshots(config, system):
+        by_slot.setdefault(snapshot[1], []).append(snapshot)
+    for snapshots in by_slot.values():
+        for name, _, _, cloned in snapshots[: max(0, len(snapshots) - config.keep)]:
+            if not cloned:
+                system.zfs("destroy", name)
+
+
+def snapshot(config, system, caller, slot):
+    require_trusted(config, system, caller)
+    if not SLOT.fullmatch(slot):
+        raise Refused(f"{slot!r} is not a tree slot")
+    dataset = slot_dataset(config, slot)
+    if system.zfs("list", "-H", "-o", "name", dataset).strip() != dataset:
+        raise Refused(f"{dataset} is not a dataset")
+    tree = f"{config.trees_root}/{slot}"
+    properties = []
+    pin = stamp(system, f"{tree}/.domicile-synced-pin", PIN)
+    if pin is not None:
+        properties += ["-o", f"domicile:pin={pin}"]
+    series = stamp(system, f"{tree}/.domicile-series-stamp", STAMP)
+    if series is not None:
+        properties += ["-o", f"domicile:series={series}"]
+    label = "ci-" + time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(system.now()))
+    taken = {name for name, *_ in tree_snapshots(config, system)}
+    name = f"{dataset}@{label}"
+    count = 1
+    while name in taken:
+        count += 1
+        name = f"{dataset}@{label}-{count}"
+    system.zfs("snapshot", *properties, name)
+    prune(config, system)
+    return name
+
+
+# --- one sandbox job's own clone ------------------------------------------------
+
+
+def binding_path(config, unit):
+    return f"{config.state_dir}/bindings/{unit}"
+
+
+def lease_path(config, key):
+    return f"{config.state_dir}/leases/{key}"
+
+
+def bind(config, system, caller, repository, event, number, run_id):
+    """Which clone this start of a sandbox runner may have, said once.
+
+    The runner's job-started hook says it before any of the job's own steps
+    run, and a second `bind` from the same start is refused -- so whatever the
+    job does afterwards, it cannot rename itself into another pull request's
+    clone.  The runner is ephemeral: its next job is a new start with a new
+    InvocationID, and a new binding.
+    """
+    require_sandbox(config, system, caller)
+    if repository != config.repository:
+        raise Refused(f"{repository!r} is not {config.repository}")
+    if not DIGITS.fullmatch(run_id):
+        raise Refused(f"{run_id!r} is not a run id")
+    if event == "pull_request":
+        if not DIGITS.fullmatch(number):
+            raise Refused(f"{number!r} is not a pull request number")
+        key = f"pr-{number}"
+    else:
+        key = f"run-{run_id}"
+    path = binding_path(config, caller.unit)
+    held = (system.read(path) or "").split()
+    if held and held[0] == caller.invocation:
+        raise Refused(f"{caller.unit} is already bound to {held[1]} for this job")
+    system.write(path, f"{caller.invocation} {key}\n")
+    return key
+
+
+def bound_key(config, system, caller):
+    held = (system.read(binding_path(config, caller.unit)) or "").split()
+    if len(held) != 2 or held[0] != caller.invocation:
+        raise Refused(f"{caller.unit} has not been bound for this job")
+    return held[1]
+
+
+def live(system, holder):
+    """Whether a lease's holder -- `<unit> <invocation>` -- is still that start."""
+    parts = (holder or "").split()
+    if len(parts) != 2:
+        return False
+    unit, invocation = parts
+    if system.unit_property(unit, "InvocationID") != invocation:
+        return False
+    return system.unit_property(unit, "ActiveState") in ("active", "activating", "reloading")
+
+
+def clone(config, system, caller, pin, wanted=None):
+    require_sandbox(config, system, caller)
+    if not PIN.fullmatch(pin):
+        raise Refused(f"{pin!r} is not a Chromium pin")
+    key = bound_key(config, system, caller)
+    lease = lease_path(config, key)
+    holder = system.read(lease)
+    me = f"{caller.unit} {caller.invocation}"
+    if holder is not None and holder.strip() != me and live(system, holder):
+        raise Refused(f"{key}'s clone is in use by {holder.split()[0]}")
+    if holder is not None and holder.strip() == me:
+        # A second step of the same job: already mounted where it belongs.
+        mounted = system.read(f"{lease}.target")
+        if mounted:
+            return mounted.strip()
+
+    dataset = f"{config.sandbox_dataset}/{key}"
+    existing = system.zfs("list", "-H", "-o", "name,domicile:slot", "-r", "-d", "1", config.sandbox_dataset)
+    slot = None
+    for line in existing.splitlines():
+        name, _, value = line.partition("\t")
+        if name == dataset:
+            slot = value
+    fresh = slot is None
+    if fresh:
+        snapshots = tree_snapshots(config, system)
+        if wanted is not None:
+            chosen = [s for s in snapshots if s[0] == wanted]
+            if not chosen:
+                raise Refused(f"{wanted!r} is not a snapshot of a tree")
+        else:
+            chosen = [s for s in snapshots if s[2] == pin] or snapshots
+        if not chosen:
+            raise Refused("no tree has been snapshotted yet; a trusted build makes the first")
+        origin, slot = chosen[-1][0], chosen[-1][1]
+        free = int(system.zfs("get", "-H", "-p", "-o", "value", "available", config.sandbox_dataset).strip())
+        if free < config.min_free:
+            raise Refused(
+                f"{config.sandbox_dataset} has {free // GIB}G free and a sandbox build may need "
+                f"{config.min_free // GIB}G; not starting one it may not finish"
+            )
+        system.zfs("clone", "-o", "mountpoint=legacy", "-o", f"domicile:slot={slot}", origin, dataset)
+    if not SLOT.fullmatch(slot or ""):
+        raise Refused(f"{dataset} names no tree slot")
+    system.zfs("set", f"domicile:last-used={int(system.now())}", dataset)
+
+    # Mounted in the RUNNER UNIT'S mount namespace, over the trusted tree's own
+    # path, and nowhere else.  `gn gen` writes absolute paths, so a tree has to
+    # be built where it was built; inside this one unit, /build/trees/<slot> is
+    # now the clone, and the trusted tree under it is out of reach.  The unit's
+    # main process rather than the peer: the peer is the job's, and could sit
+    # in a namespace of its own making.
+    main = system.unit_property(caller.unit, "MainPID")
+    if not DIGITS.fullmatch(main):
+        raise Refused(f"{caller.unit} has no main process")
+    target = f"{config.trees_root}/{slot}"
+    system.run(
+        "nsenter", "--target", main, "--mount", "--",
+        "mount", "-t", "zfs", "-o", "nosuid,nodev", dataset, target,
+    )
+    if fresh:
+        uid, gid = system.uid(config.sandbox_user)
+        trusted_uid, _ = system.uid(config.trusted_user)
+        # -h and -P: a clone fresh from a trusted snapshot holds nothing the
+        # job wrote, but root changing owners never follows a link.
+        system.run(
+            "nsenter", "--target", main, "--mount", "--",
+            "chown", "-h", "-R", "-P", f"--from={trusted_uid}", f"{uid}:{gid}", target,
+        )
+    system.write(f"{lease}.target", target + "\n")
+    system.write(lease, me + "\n")
+    return target
+
+
+# --- clearing up ------------------------------------------------------------------
+
+
+def gc(config, system, caller):
+    if caller.uid != 0:
+        raise Refused("only root clears clones")
+    now = system.now()
+    out = system.zfs(
+        "list", "-H", "-p", "-o", "name,creation,domicile:last-used", "-r", "-d", "1", config.sandbox_dataset,
+    )
+    removed = []
+    for line in out.splitlines():
+        name, created, used = (line.split("\t") + ["", ""])[:3]
+        key = name.rpartition("/")[2]
+        if name == config.sandbox_dataset or not re.fullmatch(r"(pr|run)-[0-9]+", key):
+            continue
+        if live(system, system.read(lease_path(config, key))):
+            continue
+        last = int(used) if used.isdigit() else int(created)
+        stale = now - last > config.idle_days * 86400
+        if key.startswith("run-"):
+            stale = stale or now - int(created) > config.run_days * 86400
+        elif not stale:
+            try:
+                stale = system.pull_request_state(config.repository, key[3:]) != "open"
+            except Exception as error:  # the network is a reason to wait, not to fail
+                print(f"left {key}: could not ask GitHub ({error})", file=sys.stderr)
+        if stale:
+            system.zfs("destroy", name)
+            system.remove(lease_path(config, key))
+            system.remove(f"{lease_path(config, key)}.target")
+            removed.append(key)
+    prune(config, system)
+    return " ".join(removed) or "nothing"
+
+
+VERBS = {
+    "snapshot": (snapshot, 1, 1),
+    "bind": (bind, 4, 4),
+    "clone": (clone, 1, 2),
+    "gc": (gc, 0, 0),
+}
+
+
+def handle(config, system, caller, line):
+    words = line.split()
+    if not words or words[0] not in VERBS:
+        raise Refused(f"unknown request; one of {', '.join(sorted(VERBS))}")
+    verb, low, high = VERBS[words[0]]
+    args = words[1:]
+    if not low <= len(args) <= high:
+        raise Refused(f"{words[0]} takes {low}..{high} arguments")
+    return verb(config, system, caller, *args)
+
+
+def serve():
+    config = Config(os.environ)
+    system = System()
+    connection = socket.socket(fileno=0)
+    uid, pid = None, None
+    try:
+        creds = connection.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED, struct.calcsize("3i"))
+        pid, uid, _ = struct.unpack("3i", creds)
+        line = connection.makefile("r").readline(4096)
+        caller = caller_of(system, uid, pid)
+        print(f"{caller.unit or 'root'} (uid {uid}) asks: {line.strip()}", file=sys.stderr)
+        reply = "ok " + handle(config, system, caller, line)
+    except Refused as error:
+        reply = f"error {error}"
+    except Exception as error:  # noqa: BLE001 -- the caller is owed an answer
+        reply = f"error the helper failed: {type(error).__name__}: {error}"
+    print(reply, file=sys.stderr)
+    connection.sendall((reply + "\n").encode())
+    connection.close()
+
+
+def ask():
+    """The client: `domicile-sandbox <request...>`; prints the answer, fails on an error."""
+    path = os.environ.get("DOMICILE_SANDBOX_SOCKET", "/run/domicile-sandbox.sock")
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as connection:
+        connection.connect(path)
+        connection.sendall((" ".join(sys.argv[2:]) + "\n").encode())
+        reply = connection.makefile("r").read().strip()
+    status, _, value = reply.partition(" ")
+    if status != "ok":
+        print(f"domicile-sandbox: {value or reply}", file=sys.stderr)
+        sys.exit(1)
+    print(value)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "ask":
+        ask()
+    elif len(sys.argv) > 1 and sys.argv[1] == "gc":
+        print(gc(Config(os.environ), System(), Caller(0, None, None)))
+    else:
+        serve()

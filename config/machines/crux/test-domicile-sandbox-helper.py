@@ -1,0 +1,353 @@
+"""Drives domicile-sandbox-helper.py's decisions against a fake machine.
+
+    python3 test-domicile-sandbox-helper.py [path/to/domicile-sandbox-helper.py]
+
+No zpool, no systemd and no root: `Fake` stands in for `System` and keeps the
+datasets, snapshots, units and files the helper asks about in dictionaries.
+"""
+
+import importlib.util
+import os
+import sys
+import unittest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+spec = importlib.util.spec_from_file_location(
+    "helper", sys.argv.pop(1) if len(sys.argv) > 1 else os.path.join(HERE, "domicile-sandbox-helper.py")
+)
+helper = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(helper)
+
+PIN_A = "a" * 40
+PIN_B = "b" * 40
+POOL = "tank-fast/chromium"
+SANDBOX = "tank-fast/domicile-sandbox"
+INV = {
+    "github-runner-domicile.service": "1" * 32,
+    "github-runner-domicile-pr.service": "2" * 32,
+    "github-runner-domicile-pr-two.service": "3" * 32,
+}
+
+CONFIG = helper.Config(
+    {
+        "TREES_DATASET": POOL,
+        "SANDBOX_DATASET": SANDBOX,
+        "TREES_ROOT": "/build/trees",
+        "TRUSTED_USER": "person",
+        "SANDBOX_USER": "sandbox",
+        "TRUSTED_UNITS": "github-runner-domicile.service github-runner-domicile-two.service",
+        "SANDBOX_UNITS": "github-runner-domicile-pr.service github-runner-domicile-pr-two.service",
+        "STATE_DIR": "/run/domicile-sandbox",
+        "REPOSITORY": "cprussin/domicile",
+    }
+)
+
+
+class Fake:
+    def __init__(self):
+        self.datasets = {POOL: {}, f"{POOL}/tree-0": {}, f"{POOL}/tree-1": {}, SANDBOX: {}}
+        self.snapshots = []  # [name, pin]
+        self.files = {}
+        self.units = {unit: {"InvocationID": inv, "ActiveState": "active", "MainPID": "4242"} for unit, inv in INV.items()}
+        self.ran = []
+        self.clock = 1_800_000_000
+        self.free = 300 * helper.GIB
+        self.prs = {}
+
+    # System
+    def run(self, *argv):
+        self.ran.append(argv)
+        return ""
+
+    def zfs(self, *args):
+        self.ran.append(("zfs",) + args)
+        verb = args[0]
+        if verb == "list" and "snapshot" in args:
+            rows = []
+            for name, pin in self.snapshots:
+                clones = ",".join(d for d, p in self.datasets.items() if p.get("origin") == name)
+                rows.append(f"{name}\t{pin or '-'}\t{clones}")
+            return "\n".join(rows) + "\n"
+        if verb == "list" and args[-1] == SANDBOX:
+            rows = []
+            for name, props in self.datasets.items():
+                if name == SANDBOX or name.startswith(SANDBOX + "/"):
+                    if any("creation" in a for a in args):
+                        rows.append(f"{name}\t{props.get('creation', 0)}\t{props.get('domicile:last-used', '-')}")
+                    else:
+                        rows.append(f"{name}\t{props.get('domicile:slot', '-')}")
+            return "\n".join(rows) + "\n"
+        if verb == "list":
+            name = args[-1]
+            if name not in self.datasets:
+                raise helper.Refused(f"zfs list: {name} does not exist")
+            return name + "\n"
+        if verb == "snapshot":
+            name = args[-1]
+            pin = None
+            for option in args[1:-1]:
+                if option.startswith("domicile:pin="):
+                    pin = option.split("=", 1)[1]
+            self.snapshots.append([name, pin])
+            return ""
+        if verb == "destroy":
+            name = args[-1]
+            if "@" in name:
+                assert not any(p.get("origin") == name for p in self.datasets.values()), "destroyed a cloned snapshot"
+                self.snapshots = [s for s in self.snapshots if s[0] != name]
+            else:
+                del self.datasets[name]
+            return ""
+        if verb == "get":
+            return f"{self.free}\n"
+        if verb == "clone":
+            props = {"origin": args[-2], "creation": self.clock}
+            for i, word in enumerate(args):
+                if word == "-o":
+                    key, _, value = args[i + 1].partition("=")
+                    props[key] = value
+            self.datasets[args[-1]] = props
+            return ""
+        if verb == "set":
+            key, _, value = args[1].partition("=")
+            self.datasets[args[2]][key] = value
+            return ""
+        raise AssertionError(f"unexpected zfs {args}")
+
+    def read(self, path):
+        return self.files.get(path)
+
+    def write(self, path, text):
+        self.files[path] = text
+
+    def remove(self, path):
+        self.files.pop(path, None)
+
+    def unit_property(self, unit, name):
+        return self.units.get(unit, {}).get(name, "")
+
+    def uid(self, user):
+        return {"person": (1000, 100), "sandbox": (990, 990)}[user]
+
+    def now(self):
+        return self.clock
+
+    def pull_request_state(self, repository, number):
+        return self.prs.get(number, "open")
+
+
+def trusted():
+    return helper.Caller(1000, "github-runner-domicile.service", INV["github-runner-domicile.service"])
+
+
+def sandbox(unit="github-runner-domicile-pr.service"):
+    return helper.Caller(990, unit, INV[unit])
+
+
+def tree(fake, slot, pin):
+    fake.files[f"/build/trees/{slot}/.domicile-synced-pin"] = pin + "\n"
+
+
+class Snapshots(unittest.TestCase):
+    def test_a_trusted_runner_snapshots_a_tree_with_its_pin(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        name = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        self.assertEqual(fake.snapshots, [[name, PIN_A]])
+        self.assertTrue(name.startswith(f"{POOL}/tree-0@ci-"))
+
+    def test_a_sandbox_runner_cannot_snapshot(self):
+        with self.assertRaises(helper.Refused):
+            helper.snapshot(CONFIG, Fake(), sandbox(), "tree-0")
+
+    def test_a_trusted_unit_running_as_another_user_cannot(self):
+        caller = helper.Caller(990, "github-runner-domicile.service", INV["github-runner-domicile.service"])
+        with self.assertRaises(helper.Refused):
+            helper.snapshot(CONFIG, Fake(), caller, "tree-0")
+
+    def test_only_a_slot_name(self):
+        for slot in ["tree-0/../x", "../tree-0", "tree-", "tree-0@x"]:
+            with self.assertRaises(helper.Refused):
+                helper.snapshot(CONFIG, Fake(), trusted(), slot)
+
+    def test_a_bad_pin_stamp_is_left_out(self):
+        fake = Fake()
+        fake.files["/build/trees/tree-0/.domicile-synced-pin"] = "x; rm -rf /\n"
+        helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        self.assertEqual(fake.snapshots[0][1], None)
+
+    def test_old_snapshots_go_unless_a_clone_stands_on_them(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        first = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        fake.datasets[f"{SANDBOX}/pr-1"] = {"origin": first}
+        for _ in range(4):
+            fake.clock += 60
+            helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        names = [name for name, _ in fake.snapshots]
+        self.assertIn(first, names)
+        self.assertEqual(len(names), 1 + CONFIG.keep)
+
+
+class Binding(unittest.TestCase):
+    def test_a_pull_request_job_binds_to_its_pull_request(self):
+        fake = Fake()
+        self.assertEqual(helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "pull_request", "12", "99"), "pr-12")
+
+    def test_other_events_bind_to_their_run(self):
+        fake = Fake()
+        self.assertEqual(helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "push", "0", "99"), "run-99")
+
+    def test_a_job_cannot_bind_twice(self):
+        fake = Fake()
+        helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "pull_request", "12", "99")
+        with self.assertRaises(helper.Refused):
+            helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "pull_request", "13", "99")
+
+    def test_the_next_start_binds_afresh(self):
+        fake = Fake()
+        helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "pull_request", "12", "99")
+        INV_NEXT = "4" * 32
+        fake.units["github-runner-domicile-pr.service"]["InvocationID"] = INV_NEXT
+        caller = helper.Caller(990, "github-runner-domicile-pr.service", INV_NEXT)
+        self.assertEqual(helper.bind(CONFIG, fake, caller, "cprussin/domicile", "pull_request", "13", "100"), "pr-13")
+
+    def test_a_trusted_runner_cannot_bind(self):
+        with self.assertRaises(helper.Refused):
+            helper.bind(CONFIG, Fake(), trusted(), "cprussin/domicile", "push", "0", "1")
+
+    def test_another_repository_or_bad_numbers(self):
+        for args in [
+            ("someone/else", "pull_request", "1", "1"),
+            ("cprussin/domicile", "pull_request", "1/../2", "1"),
+            ("cprussin/domicile", "pull_request", "1", "x"),
+            ("cprussin/domicile", "pull_request", "01", "1"),
+        ]:
+            with self.assertRaises(helper.Refused):
+                helper.bind(CONFIG, Fake(), sandbox(), *args)
+
+
+class Cloning(unittest.TestCase):
+    def setUp(self):
+        self.fake = Fake()
+        tree(self.fake, "tree-0", PIN_A)
+        self.a = helper.snapshot(CONFIG, self.fake, trusted(), "tree-0")
+        self.fake.clock += 60
+        tree(self.fake, "tree-1", PIN_B)
+        self.b = helper.snapshot(CONFIG, self.fake, trusted(), "tree-1")
+        helper.bind(CONFIG, self.fake, sandbox(), "cprussin/domicile", "pull_request", "12", "99")
+
+    def mounts(self):
+        return [argv for argv in self.fake.ran if "mount" in argv]
+
+    def test_an_unbound_job_gets_nothing(self):
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox("github-runner-domicile-pr-two.service"), PIN_A)
+
+    def test_a_clone_comes_from_a_tree_at_its_pin_and_lands_at_that_trees_path(self):
+        target = helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertEqual(target, "/build/trees/tree-0")
+        self.assertEqual(self.fake.datasets[f"{SANDBOX}/pr-12"]["origin"], self.a)
+        (mount,) = self.mounts()
+        self.assertEqual(mount[:5], ("nsenter", "--target", "4242", "--mount", "--"))
+        self.assertEqual(mount[-2:], (f"{SANDBOX}/pr-12", "/build/trees/tree-0"))
+        chown = [argv for argv in self.fake.ran if "chown" in argv]
+        self.assertEqual(len(chown), 1)
+        self.assertIn("-h", chown[0])
+        self.assertIn("--from=1000", chown[0])
+
+    def test_no_tree_at_the_pin_takes_the_newest(self):
+        target = helper.clone(CONFIG, self.fake, sandbox(), "c" * 40)
+        self.assertEqual(target, "/build/trees/tree-1")
+
+    def test_a_named_snapshot_must_be_a_trees(self):
+        self.assertEqual(helper.clone(CONFIG, self.fake, sandbox(), PIN_B, self.a), "/build/trees/tree-0")
+        fake = Fake()
+        helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "push", "0", "5")
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, fake, sandbox(), PIN_A, "tank/home@x")
+
+    def test_the_next_job_of_the_pull_request_reuses_its_clone_without_a_chown(self):
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.fake.ran.clear()
+        nxt = "5" * 32
+        self.fake.units["github-runner-domicile-pr.service"]["InvocationID"] = nxt
+        caller = helper.Caller(990, "github-runner-domicile-pr.service", nxt)
+        helper.bind(CONFIG, self.fake, caller, "cprussin/domicile", "pull_request", "12", "100")
+        self.assertEqual(helper.clone(CONFIG, self.fake, caller, PIN_B), "/build/trees/tree-0")
+        self.assertFalse([argv for argv in self.fake.ran if "chown" in argv])
+        self.assertFalse([argv for argv in self.fake.ran if argv[:2] == ("zfs", "clone")])
+
+    def test_a_clone_in_use_by_another_live_job_is_refused(self):
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        other = sandbox("github-runner-domicile-pr-two.service")
+        helper.bind(CONFIG, self.fake, other, "cprussin/domicile", "pull_request", "12", "101")
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, other, PIN_A)
+        self.fake.units["github-runner-domicile-pr.service"]["ActiveState"] = "inactive"
+        self.assertEqual(helper.clone(CONFIG, self.fake, other, PIN_A), "/build/trees/tree-0")
+
+    def test_a_second_step_of_the_same_job_does_not_mount_again(self):
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertEqual(len(self.mounts()), 1)
+
+    def test_too_little_room_is_refused_before_cloning(self):
+        self.fake.free = 10 * helper.GIB
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertNotIn(f"{SANDBOX}/pr-12", self.fake.datasets)
+
+    def test_a_bad_pin(self):
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), "../x")
+
+
+class Clearing(unittest.TestCase):
+    def test_closed_pull_requests_and_old_runs_go_and_live_ones_stay(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        origin = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        now = fake.clock
+        fake.datasets[f"{SANDBOX}/pr-1"] = {"origin": origin, "creation": now}
+        fake.datasets[f"{SANDBOX}/pr-2"] = {"origin": origin, "creation": now}
+        fake.datasets[f"{SANDBOX}/pr-3"] = {"origin": origin, "creation": now}
+        fake.datasets[f"{SANDBOX}/run-7"] = {"origin": origin, "creation": now - 2 * 86400}
+        fake.datasets[f"{SANDBOX}/run-8"] = {"origin": origin, "creation": now}
+        fake.prs = {"1": "closed", "3": "closed"}
+        fake.files["/run/domicile-sandbox/leases/pr-3"] = f"github-runner-domicile-pr.service {INV['github-runner-domicile-pr.service']}\n"
+        removed = helper.gc(CONFIG, fake, helper.Caller(0, None, None))
+        self.assertEqual(sorted(removed.split()), ["pr-1", "run-7"])
+
+    def test_only_root(self):
+        with self.assertRaises(helper.Refused):
+            helper.gc(CONFIG, Fake(), trusted())
+
+
+class Callers(unittest.TestCase):
+    def test_the_unit_comes_from_the_cgroup(self):
+        fake = Fake()
+        fake.files["/proc/7/cgroup"] = "0::/system.slice/github-runner-domicile-pr.service\n"
+        caller = helper.caller_of(fake, 990, 7)
+        self.assertEqual(caller.unit, "github-runner-domicile-pr.service")
+        self.assertEqual(caller.invocation, INV["github-runner-domicile-pr.service"])
+
+    def test_anything_else_is_refused(self):
+        fake = Fake()
+        for cgroup in [
+            "0::/user.slice/user-1000.slice/session-1.scope\n",
+            "0::/system.slice/github-runner-domicile-pr.service/inner\n",
+            "",
+        ]:
+            fake.files["/proc/7/cgroup"] = cgroup
+            with self.assertRaises(helper.Refused):
+                helper.caller_of(fake, 990, 7)
+
+    def test_unknown_requests(self):
+        for line in ["", "rm -rf /", "clone", "snapshot a b"]:
+            with self.assertRaises(helper.Refused):
+                helper.handle(CONFIG, Fake(), trusted(), line)
+
+
+if __name__ == "__main__":
+    unittest.main()
