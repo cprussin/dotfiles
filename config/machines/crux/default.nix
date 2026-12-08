@@ -14,6 +14,7 @@
     ./domicile-sandbox.nix
     ./domicile-tty.nix
     ./dynamic-dns.nix
+    ./gpu-usage.nix
     ./home-assistant.nix
     ./library.nix
     ./matrix.nix
