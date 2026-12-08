@@ -5,19 +5,21 @@ The CI runners have a PID namespace of their own (domicile-ci.nix,
 PrivatePIDs), and the driver names processes by their host PID, so
 `nvidia-smi pmon` run inside a job lists no process at all. This runs in the
 host's namespace, maps each GPU process to the unit whose cgroup holds it,
-and keeps running totals per unit in one world-readable file. A job reads
-the file twice and divides: its own share over that time, with no PID and
-nothing of any other unit's beyond a number.
+and keeps running totals for the CI runners' units in one world-readable
+file. A job reads the file twice and divides: its own share over that time.
+Only the runners' units are written: the sandboxed runners can read the
+file too, and nobody else's use of the card is theirs to see.
 
 The file, rewritten after every sample:
 
-    {"samples": <samples taken>,
-     "units": {"<unit>": {"smSeconds": <sum of sm %>, "sm": <last sm %>,
+    {"epoch": <when this service started>, "samples": <samples taken>,
+     "units": {"<unit>": {"smPercentSum": <sum of sm %>, "sm": <last sm %>,
                           "fbMib": <last memory>}}}
 
 A unit with no process on the card in a sample adds nothing that sample, so
-a unit's average busy between two readings is
-    (smSeconds₂ - smSeconds₁) / (samples₂ - samples₁).
+a unit's average busy between two readings of one epoch is
+    (smPercentSum₂ - smPercentSum₁) / (samples₂ - samples₁).
+Readings of two epochs straddle a restart and can't be compared.
 """
 
 import json
@@ -27,14 +29,19 @@ import sys
 import time
 
 
+# The units whose share is published: the domicile CI runners'.
+PUBLISHED = ("github-runner-domicile",)
+
+
 def unit_of(cgroup):
-    """The unit a /proc/<pid>/cgroup line names: its last component that is
-    a service or scope, which is what a process inside the unit sees too."""
+    """The system service a /proc/<pid>/cgroup line puts the process in: the
+    component right under system.slice, so a process in a sub-cgroup of the
+    service counts for the service. None outside system.slice."""
     for line in cgroup.splitlines():
-        if line.startswith("0::"):
-            for part in reversed(line[3:].split("/")):
-                if part.endswith((".service", ".scope")):
-                    return part
+        if line.startswith("0::/system.slice/"):
+            unit = line[len("0::/system.slice/"):].split("/")[0]
+            if unit.endswith(".service"):
+                return unit
     return None
 
 
@@ -71,15 +78,15 @@ def sample(state, rows, read_cgroup):
         except OSError:
             # Gone since pmon saw it.
             continue
-        if unit is None:
+        if unit is None or not unit.startswith(PUBLISHED):
             continue
         sm_total, fb_total = now.get(unit, (0, 0))
         now[unit] = (sm_total + sm, fb_total + fb)
     for unit, totals in state["units"].items():
         totals["sm"], totals["fbMib"] = now.pop(unit, (0, 0))
-        totals["smSeconds"] += totals["sm"]
+        totals["smPercentSum"] += totals["sm"]
     for unit, (sm, fb) in now.items():
-        state["units"][unit] = {"smSeconds": sm, "sm": sm, "fbMib": fb}
+        state["units"][unit] = {"smPercentSum": sm, "sm": sm, "fbMib": fb}
 
 
 def read_cgroup(pid):
@@ -95,14 +102,17 @@ def write(path, state):
 
 
 def main(nvidia_smi, path):
-    state = {"samples": 0, "units": {}}
+    state = {"epoch": time.time(), "samples": 0, "units": {}}
     while True:
         # pmon samples over about a second itself, so this is the pace.
-        pmon = subprocess.run(
-            [nvidia_smi, "pmon", "-c", "1", "-s", "um"], check=True, capture_output=True, text=True
-        ).stdout
-        sample(state, parse(pmon), read_cgroup)
-        write(path, state)
+        pmon = subprocess.run([nvidia_smi, "pmon", "-c", "1", "-s", "um"], capture_output=True, text=True)
+        if pmon.returncode == 0:
+            sample(state, parse(pmon.stdout), read_cgroup)
+            write(path, state)
+        else:
+            # Not a sample: the totals would claim a second nobody measured.
+            print(f"nvidia-smi pmon failed ({pmon.returncode}): {pmon.stderr.strip()}", file=sys.stderr, flush=True)
+            time.sleep(1)
         time.sleep(0.2)
 
 

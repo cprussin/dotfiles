@@ -1,4 +1,4 @@
-# Each unit's share of the NVIDIA card in /run/gpu-usage/units.json, for CI
+# The CI runners' share of the NVIDIA card in /run/gpu-usage/units.json, for
 # jobs that can't see it themselves: their PID namespace (domicile-ci.nix,
 # PrivatePIDs) hides every process from `nvidia-smi pmon`.  domicile's crux
 # benchmarks read their runner unit's share from it.  See gpu-usage.py.
@@ -20,6 +20,9 @@
       DynamicUser = true;
       RuntimeDirectory = "gpu-usage";
       RuntimeDirectoryMode = "0755";
+      # A restart keeps the last file rather than leaving none; its epoch
+      # tells a reader the totals started over.
+      RuntimeDirectoryPreserve = true;
 
       # /dev/nvidia* are 0666; nvidia-smi opens nothing else.
       PrivateDevices = false;
@@ -49,6 +52,9 @@
       MemoryDenyWriteExecute = true;
       SystemCallArchitectures = "native";
       SystemCallFilter = ["@system-service" "~@privileged"];
+      # A refused call shows as nvidia-smi's error in the journal, not as a
+      # crash.
+      SystemCallErrorNumber = "EPERM";
     };
   };
 }

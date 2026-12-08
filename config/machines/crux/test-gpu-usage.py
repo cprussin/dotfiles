@@ -22,6 +22,7 @@ def check(name, got, want):
 PMON = """# gpu         pid   type     sm    mem    enc    dec    jpg    ofa     fb   ccpm    command
 # Idx           #    C/G      %      %      %      %      %      %     MB     MB    name
     0     1034636     G     37     12      -      -      -      -    210      0    .qemu-system-x8
+    0     1034637     G      5      1      -      -      -      -     30      0    .qemu-system-x8
     0        2201     C      -      -      -     20      -      -    500      0    ffmpeg
     0        2202     C      4      -      -      -      -      -     64      0    ffmpeg
 """
@@ -30,20 +31,22 @@ IDLE = """# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    
     0          -     -      -      -      -      -      -      -    -    -    -
 """
 
-check("parse", gpu_usage.parse(PMON), [(1034636, 37, 210), (2201, 0, 500), (2202, 4, 64)])
+check("parse", gpu_usage.parse(PMON), [(1034636, 37, 210), (1034637, 5, 30), (2201, 0, 500), (2202, 4, 64)])
 check("parse idle", gpu_usage.parse(IDLE), [])
 check("parse nothing", gpu_usage.parse(""), [])
 
 check("unit", gpu_usage.unit_of("0::/system.slice/github-runner-domicile.service\n"), "github-runner-domicile.service")
 check(
-    "unit of a nested cgroup",
+    "a sub-cgroup counts for its service",
     gpu_usage.unit_of("0::/system.slice/podman-frigate.service/libpod-payload-1/init.scope\n"),
-    "init.scope",
+    "podman-frigate.service",
 )
 check("no unit", gpu_usage.unit_of("0::/\n"), None)
+check("a user's session is no service", gpu_usage.unit_of("0::/user.slice/user-1000.slice/user@1000.service/app.slice/x.scope\n"), None)
 
 CGROUPS = {
     1034636: "0::/system.slice/github-runner-domicile.service\n",
+    1034637: "0::/system.slice/github-runner-domicile-pr.service\n",
     2201: "0::/system.slice/frigate.service\n",
     2202: "0::/system.slice/frigate.service\n",
 }
@@ -63,15 +66,15 @@ check("samples", state["samples"], 3)
 check(
     "runner",
     state["units"]["github-runner-domicile.service"],
-    {"smSeconds": 74, "sm": 37, "fbMib": 210},
+    {"smPercentSum": 74, "sm": 37, "fbMib": 210},
 )
-check("frigate sums its processes", state["units"]["frigate.service"], {"smSeconds": 8, "sm": 4, "fbMib": 564})
+check("sandbox runner", state["units"]["github-runner-domicile-pr.service"], {"smPercentSum": 10, "sm": 5, "fbMib": 30})
+check("only the runners are published", sorted(state["units"]), ["github-runner-domicile-pr.service", "github-runner-domicile.service"])
 
 # A process gone before its cgroup is read counts for nobody.
-CGROUPS.pop(2201)
-CGROUPS.pop(2202)
+CGROUPS.pop(1034636)
 gpu_usage.sample(state, gpu_usage.parse(PMON), read)
-check("gone", state["units"]["frigate.service"], {"smSeconds": 8, "sm": 0, "fbMib": 0})
+check("gone", state["units"]["github-runner-domicile.service"], {"smPercentSum": 74, "sm": 0, "fbMib": 0})
 
 for failure in failures:
     print(f"FAIL {failure}")
