@@ -27,6 +27,10 @@ lib.mkCli "cli" {
     # The root helper that hands sandboxed CI jobs their clones: every request
     # it refuses is a way out of the sandbox, so those are checked too.
     crux-sandbox-helper = "${python3}/bin/python3 ${./config/machines/crux/test-domicile-sandbox-helper.py} ${./config/machines/crux/domicile-sandbox-helper.py}";
+
+    # How crux tells CI jobs their share of the GPU: the benchmarks' GPU
+    # numbers are only as right as its sums.
+    crux-gpu-usage = "${python3}/bin/python3 ${./config/machines/crux/test-gpu-usage.py} ${./config/machines/crux/gpu-usage.py}";
   };
 
   fix = {
