@@ -34,6 +34,7 @@ IDLE = """# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    
 check("parse", gpu_usage.parse(PMON), [(1034636, 37, 210), (1034637, 5, 30), (2201, 0, 500), (2202, 4, 64)])
 check("parse idle", gpu_usage.parse(IDLE), [])
 check("parse nothing", gpu_usage.parse(""), [])
+check("a warning before the header", gpu_usage.parse("Warning: persistence mode is off\n" + PMON)[0], (1034636, 37, 210))
 
 check("unit", gpu_usage.unit_of("0::/system.slice/github-runner-domicile.service\n"), "github-runner-domicile.service")
 check(

@@ -19,10 +19,10 @@
       # cgroup file is world-readable, so this needs no privilege of its own.
       DynamicUser = true;
       RuntimeDirectory = "gpu-usage";
+      # Not preserved across a restart: with DynamicUser that would move it
+      # under /run/private, where no runner can reach it.  A reader whose
+      # two readings straddle a restart sees the epoch change.
       RuntimeDirectoryMode = "0755";
-      # A restart keeps the last file rather than leaving none; its epoch
-      # tells a reader the totals started over.
-      RuntimeDirectoryPreserve = true;
 
       # /dev/nvidia* are 0666; nvidia-smi opens nothing else.
       PrivateDevices = false;

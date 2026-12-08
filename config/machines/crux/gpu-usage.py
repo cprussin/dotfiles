@@ -8,11 +8,13 @@ host's namespace, maps each GPU process to the unit whose cgroup holds it,
 and keeps running totals for the CI runners' units in one world-readable
 file. A job reads the file twice and divides: its own share over that time.
 Only the runners' units are written: the sandboxed runners can read the
-file too, and nobody else's use of the card is theirs to see.
+file too, and no other service's or person's use of the card is theirs to
+see.
 
 The file, rewritten after every sample:
 
-    {"epoch": <when this service started>, "samples": <samples taken>,
+    {"epoch": <when this service started>, "time": <when this was written>,
+     "samples": <samples taken>,
      "units": {"<unit>": {"smPercentSum": <sum of sm %>, "sm": <last sm %>,
                           "fbMib": <last memory>}}}
 
@@ -49,9 +51,10 @@ def parse(pmon):
     """[(pid, sm, fb)] from `nvidia-smi pmon -c 1 -s um`, by its header's
     column names: they differ between drivers. A "-" is nothing."""
     lines = pmon.splitlines()
-    if not lines:
+    headers = [line for line in lines if line.startswith("#")]
+    if not headers:
         return []
-    header = lines[0].lstrip("#").split()
+    header = headers[0].lstrip("#").split()
     rows = []
     for line in lines:
         if line.startswith("#"):
@@ -95,6 +98,7 @@ def read_cgroup(pid):
 
 
 def write(path, state):
+    state["time"] = time.time()
     with open(f"{path}.new", "w") as file:
         json.dump(state, file)
     os.chmod(f"{path}.new", 0o644)
@@ -105,7 +109,13 @@ def main(nvidia_smi, path):
     state = {"epoch": time.time(), "samples": 0, "units": {}}
     while True:
         # pmon samples over about a second itself, so this is the pace.
-        pmon = subprocess.run([nvidia_smi, "pmon", "-c", "1", "-s", "um"], capture_output=True, text=True)
+        try:
+            pmon = subprocess.run(
+                [nvidia_smi, "pmon", "-c", "1", "-s", "um"], capture_output=True, text=True, timeout=10
+            )
+        except subprocess.TimeoutExpired:
+            print("nvidia-smi pmon hung for 10 s", file=sys.stderr, flush=True)
+            continue
         if pmon.returncode == 0:
             sample(state, parse(pmon.stdout), read_cgroup)
             write(path, state)
