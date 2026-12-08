@@ -171,9 +171,16 @@
   #
   # flock(1) on files root makes, in a directory only root can write.  Taking
   # a flock needs only read access, so neither user can create, remove, swap
-  # or link anything here -- and a flock goes when its holder dies, so a
-  # sandbox job can hold one no longer than its unit runs.
+  # or link one -- and a flock goes when its holder dies, so a sandbox job can
+  # hold one no longer than its unit runs.
+  #
+  # Beside them, a directory per user for the notes the lock scripts keep --
+  # who holds a lock, who waits for it, who is compiling -- writable by that
+  # user alone and readable by the other.  cprussin/domicile's
+  # crux-lock-lib.sh never writes in, removes from or follows anything in the
+  # other user's, and reads its notes as untrusted text.
   lockDir = "/build/locks";
+  lockUsers = [config.primary-user.name sandboxUser];
 
   # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS -- once this is true.  A
   # job-started hook fails any job that is not a push to main, a schedule, or
@@ -340,7 +347,9 @@
     DeviceAllow = lib.mkForce [];
 
     # /dev/dri's own nodes are group-owned, so these are still needed.
-    SupplementaryGroups = ["render" "video"];
+    # domicile-ci is the shared locks' (`lockDir`): without it a trusted job
+    # cannot reach /build/locks, which only root and that group can.
+    SupplementaryGroups = ["render" "video" "domicile-ci"];
 
     # ProtectSystem=strict with no ReadWritePaths of the module's own, so
     # /build/chromium and /build/tmp would be read-only.  HOME is the
@@ -508,6 +517,7 @@
         which
         xz
         zstd # actions/cache silently falls back to gzip without it
+        util-linux # flock(1), which the shared locks are
       ]
       # `domicile-sandbox clone <pin>`, for a job that wants a warm tree.
       ++ lib.optional sandbox sandboxClient;
@@ -541,12 +551,12 @@
     serviceOverrides =
       hardening
       // lib.optionalAttrs sandbox {
-        # Its own runner directories, and nothing else under /build: the
-        # trusted trees, the compiler cache, the locks and the other runners'
-        # directories stay read-only or out of reach.  The clone it builds in
-        # is mounted into this unit's namespace by the helper, so it is
-        # writable without being listed here.
-        ReadWritePaths = lib.mkForce [workDir (runnerTmp name)];
+        # Its own runner directories and its own lock notes, and nothing else
+        # under /build: the trusted trees, the compiler cache, the locks and
+        # the other runners' directories stay read-only or out of reach.  The
+        # clone it builds in is mounted into this unit's namespace by the
+        # helper, so it is writable without being listed here.
+        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) "${lockDir}/${sandboxUser}"];
         # EVERY OTHER RUNNER'S DIRECTORIES, and above all the other sandbox
         # runner's, which is the same uid as this one, so no mode keeps them
         # apart:
@@ -728,6 +738,7 @@ in {
       "f ${lockDir}/compile-slot 0640 root domicile-ci -"
       "f ${lockDir}/render-node 0640 root domicile-ci -"
     ]
+    ++ map (user: "d ${lockDir}/${user} 0755 ${user} domicile-ci -") lockUsers
     ++ lib.mapAttrsToList (_: r: "d ${runnerTmp r.name} 0700 ${r.user} ${
       if r.user == sandboxUser
       then sandboxUser
