@@ -517,8 +517,10 @@
         zstd # actions/cache silently falls back to gzip without it
         util-linux # flock(1), which the shared locks are
       ]
-      # `domicile-sandbox clone <pin>`, for a job that wants a warm tree.
-      ++ lib.optional sandbox sandboxClient;
+      # `domicile-sandbox clone <pin>`, for a sandbox job that wants a warm
+      # tree, and `snapshot <slot>`, for a trusted job that has just built
+      # one.  The helper refuses each verb to the other kind of runner.
+      ++ [sandboxClient];
 
     extraEnvironment = {
       # **Load-bearing, and the reason is in chromium-build.nix**: /tmp is
