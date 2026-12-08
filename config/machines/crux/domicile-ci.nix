@@ -347,9 +347,7 @@
     DeviceAllow = lib.mkForce [];
 
     # /dev/dri's own nodes are group-owned, so these are still needed.
-    # domicile-ci is the shared locks' (`lockDir`): without it a trusted job
-    # cannot reach /build/locks, which only root and that group can.
-    SupplementaryGroups = ["render" "video" "domicile-ci"];
+    SupplementaryGroups = ["render" "video"];
 
     # ProtectSystem=strict with no ReadWritePaths of the module's own, so
     # /build/chromium and /build/tmp would be read-only.  HOME is the
