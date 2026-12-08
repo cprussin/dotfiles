@@ -156,6 +156,16 @@
     DOMICILE_CC_WRAPPER = ccacheBin;
   };
 
+  # What the sandbox runners get instead; see where it is used.
+  ccacheReadOnly =
+    ccacheEnvironment
+    // {
+      CCACHE_READONLY = "true";
+      CCACHE_NOSTATS = "true";
+      CCACHE_NOINODECACHE = "true";
+      CCACHE_TEMPDIR = "/tmp/ccache";
+    };
+
   # Its own file because it is testable and is tested:
   # test-bootstrap-chromium-tree.sh drives every decision in it against a
   # fixture build root, and `cli test crux-tree-bootstrap` runs that.
@@ -687,6 +697,15 @@ in {
       # heavy runners; not the light one, which never opens a tree.
       github-runner-domicile.environment = ccacheEnvironment;
       github-runner-domicile-two.environment = ccacheEnvironment;
+
+      # The sandbox runners read the same cache and never write it: a pull
+      # request's compile must not be able to put an object under a key that
+      # main's release build then trusts.  The unit's /build is read-only to
+      # them anyway (domicile-ci.nix); these keep ccache from trying.  Its
+      # statistics and inode cache would otherwise be writes into the cache
+      # directory, and its temp directory defaults to one inside it.
+      github-runner-domicile-pr.environment = ccacheReadOnly;
+      github-runner-domicile-pr-two.environment = ccacheReadOnly;
     };
 
     timers.bootstrap-chromium-tree = {
