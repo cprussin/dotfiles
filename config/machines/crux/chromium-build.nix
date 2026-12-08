@@ -491,9 +491,14 @@ in {
             # on every boot and deploy, so this is where they come up.
             #
             # THE MOVE INTO ONE HAPPENS ONCE PER SLOT, and it is a COPY: a
-            # directory cannot become a dataset.  `cp --reflink=always` shares
-            # the blocks (block cloning; engine-tree-pool.sh's refresh relies
-            # on it already), so the pool barely notices -- but the QUOTA
+            # directory cannot become a dataset.  NOT `--reflink=always`: that
+            # is the FICLONE ioctl, and the kernel refuses it between two
+            # mounts (EXDEV, "Invalid cross-device link") before ZFS is asked
+            # -- which a new dataset always is, unlike the same-dataset copy
+            # engine-tree-pool.sh's refresh makes.  `auto` falls back to
+            # copy_file_range, which ZFS turns into block cloning across
+            # datasets of one pool where that is enabled and into a plain copy
+            # where it is not.  Either way the QUOTA
             # charges the copy at full size until the old directory is gone,
             # which is why it is one slot at a time and checked for room
             # first.  Refused while that slot's tree lock is held, for the
@@ -544,7 +549,7 @@ in {
                 zfs mount "$ds"
                 if [ -e "$old" ]; then
                   echo "moving $dir into $ds"
-                  cp -a --reflink=always "$old/." "$dir/"
+                  cp -a --reflink=auto "$old/." "$dir/"
                   zfs set domicile:moved=yes "$ds"
                 fi
               fi
