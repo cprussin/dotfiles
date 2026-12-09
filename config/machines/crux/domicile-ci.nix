@@ -555,6 +555,11 @@
         then "/tmp"
         else "/build/tmp";
 
+      # gclient updates /build/depot_tools on every call unless told not to,
+      # and that checkout is the person's: read-only to a sandbox job, which
+      # would fail its sync on the write.
+      DEPOT_TOOLS_UPDATE = lib.mkIf sandbox "0";
+
       # See `lockDir`: the person's runners share one, named after the user.
       DOMICILE_LOCK_NOTES =
         if sandbox
