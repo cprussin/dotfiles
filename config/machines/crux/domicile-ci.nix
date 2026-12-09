@@ -182,13 +182,18 @@
   # protects nothing either way: whoever owns /build can already rename this
   # directory.
   #
-  # Beside them, a directory per user for the notes the lock scripts keep --
-  # who holds a lock, who waits for it, who is compiling -- writable by that
-  # user alone and readable by the other.  cprussin/domicile's
-  # crux-lock-lib.sh never writes in, removes from or follows anything in the
-  # other user's, and reads its notes as untrusted text.
+  # Beside them, directories for the notes the lock scripts keep -- who
+  # holds a lock, who waits for it, who is compiling -- each writable by its
+  # writer alone and readable by the rest: one for the person, and one per
+  # sandbox runner (`lockNotes`), which that runner's job is told of in
+  # DOMICILE_LOCK_NOTES and which is emptied every start, as its /tmp is.  A
+  # pull request's notes must not outlive its job: a note dated in the future
+  # would otherwise hold the trusted builds off for good, and a full one would
+  # park disk in the trees' quota.  cprussin/domicile's crux-lock-lib.sh never
+  # writes in, removes from or follows anything in another's, and reads them
+  # as untrusted text.
   lockDir = "/build/locks";
-  lockUsers = [config.primary-user.name sandboxUser];
+  lockNotes = name: "${lockDir}/${name}";
 
   # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS -- once this is true.  A
   # job-started hook fails any job that is not a push to main, a schedule, or
@@ -547,6 +552,12 @@
         then "/tmp"
         else "/build/tmp";
 
+      # See `lockDir`: the person's runners share one, named after the user.
+      DOMICILE_LOCK_NOTES =
+        if sandbox
+        then lockNotes name
+        else lockNotes config.primary-user.name;
+
       # The runner runs this before any step of every job.
       ACTIONS_RUNNER_HOOK_JOB_STARTED =
         if sandbox
@@ -566,7 +577,7 @@
         # helper, so it is writable without being listed here.
         # `-`: a notes directory that is somehow missing fails the lock
         # steps, not the whole runner.
-        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) "-${lockDir}/${sandboxUser}"];
+        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) "-${lockNotes name}"];
         # EVERY OTHER RUNNER'S DIRECTORIES, and above all the other sandbox
         # runner's, which is the same uid as this one, so no mode keeps them
         # apart:
@@ -605,9 +616,13 @@
         ];
         # Every start begins with an empty /tmp, as it does an empty work
         # directory: what one pull request's job leaves there is otherwise
-        # the next one's to find.  Root, and outside the namespace (`+`),
-        # because the directory is bound in only once the unit starts.
-        ExecStartPre = ["+${pkgs.findutils}/bin/find -H ${runnerTmp name} -mindepth 1 -delete"];
+        # the next one's to find.  Its lock notes too (see `lockDir`).  Root,
+        # and outside the namespace (`+`), because the directory is bound in
+        # only once the unit starts.
+        ExecStartPre = [
+          "+${pkgs.findutils}/bin/find -H ${runnerTmp name} -mindepth 1 -delete"
+          "-+${pkgs.findutils}/bin/find -H ${lockNotes name} -mindepth 1 -delete"
+        ];
         # Ephemeral: the listener exits 0 after its one job, and the next
         # start is what registers it again.
         Restart = lib.mkForce "always";
@@ -748,7 +763,9 @@ in {
       "f ${lockDir}/compile-slot 0640 root domicile-ci -"
       "f ${lockDir}/render-node 0640 root domicile-ci -"
     ]
-    ++ map (user: "d ${lockDir}/${user} 0755 ${user} domicile-ci -") lockUsers
+    ++ ["d ${lockNotes config.primary-user.name} 0755 ${config.primary-user.name} domicile-ci -"]
+    ++ lib.mapAttrsToList (_: r: "d ${lockNotes r.name} 0755 ${sandboxUser} domicile-ci -")
+    (lib.filterAttrs (_: r: r.user == sandboxUser) config.services.github-runners)
     ++ lib.mapAttrsToList (_: r: "d ${runnerTmp r.name} 0700 ${r.user} ${
       if r.user == sandboxUser
       then sandboxUser
