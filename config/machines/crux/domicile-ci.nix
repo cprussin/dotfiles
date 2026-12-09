@@ -203,7 +203,10 @@
   # turned on first, it would fail every engine pull request until then.
   trustedRunnersRefuseOtherJobs = false;
 
-  trustedHook = pkgs.writeShellScript "domicile-trusted-job-started" ''
+  # Both hooks' names end in `.sh`: the runner refuses a job-started hook
+  # whose path does not end in .sh, .ps1 or .js, and fails every job with
+  # "not a valid path to a script".
+  trustedHook = pkgs.writeShellScript "domicile-trusted-job-started.sh" ''
     set -eu
     if [ "''${GITHUB_REPOSITORY:-}" != cprussin/domicile ] || [ "''${GITHUB_REF:-}" != refs/heads/main ]; then
       echo "::error::this runner runs as the person and takes only cprussin/domicile's main; $GITHUB_REPOSITORY $GITHUB_REF belongs on crux-pr" >&2
@@ -222,7 +225,7 @@
   # BEFORE any step of the job runs.  domicile-sandbox.nix's helper takes that
   # once per start, and the runner is ephemeral, so the job cannot rename
   # itself into another pull request's clone afterwards.
-  sandboxHook = pkgs.writeShellScript "domicile-sandbox-job-started" ''
+  sandboxHook = pkgs.writeShellScript "domicile-sandbox-job-started.sh" ''
     set -eu
     pr=$(${pkgs.jq}/bin/jq -r '.pull_request.number // 0' "$GITHUB_EVENT_PATH")
     ${sandboxClient}/bin/domicile-sandbox bind "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$pr" "$GITHUB_RUN_ID"
