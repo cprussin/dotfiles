@@ -169,11 +169,31 @@
   # trusted trees' own locks: a sandbox job builds in its clone and never
   # takes one.
   #
-  # flock(1) on files root makes, in a directory only root can write.  Taking
-  # a flock needs only read access, so neither user can create, remove, swap
-  # or link anything here -- and a flock goes when its holder dies, so a
-  # sandbox job can hold one no longer than its unit runs.
+  # flock(1) on files root makes, in a directory the sandbox user cannot
+  # write.  Taking a flock needs only read access, so the sandbox cannot
+  # create, remove, swap or link one -- and a flock goes when its holder dies,
+  # so a sandbox job can hold one no longer than its unit runs.
+  #
+  # The directory is the person's, not root's.  The person owns /build, and
+  # systemd-tmpfiles refuses to walk from a directory one user owns into one
+  # another owns ("unsafe path transition"), so under a root-owned locks
+  # directory it would create none of the entries below -- and
+  # setup-build-mount.service's SuccessExitStatus would hide that.  It
+  # protects nothing either way: whoever owns /build can already rename this
+  # directory.
+  #
+  # Beside them, directories for the notes the lock scripts keep -- who
+  # holds a lock, who waits for it, who is compiling -- each writable by its
+  # writer alone and readable by the rest: one for the person, and one per
+  # sandbox runner (`lockNotes`), which that runner's job is told of in
+  # DOMICILE_LOCK_NOTES and which is emptied every start, as its /tmp is.  A
+  # pull request's notes must not outlive its job: a note dated in the future
+  # would otherwise hold the trusted builds off for good, and a full one would
+  # park disk in the trees' quota.  cprussin/domicile's crux-lock-lib.sh never
+  # writes in, removes from or follows anything in another's, and reads them
+  # as untrusted text.
   lockDir = "/build/locks";
+  lockNotes = name: "${lockDir}/${name}";
 
   # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS -- once this is true.  A
   # job-started hook fails any job that is not a push to main, a schedule, or
@@ -183,7 +203,10 @@
   # turned on first, it would fail every engine pull request until then.
   trustedRunnersRefuseOtherJobs = false;
 
-  trustedHook = pkgs.writeShellScript "domicile-trusted-job-started" ''
+  # Both hooks' names end in `.sh`: the runner refuses a job-started hook
+  # whose path does not end in .sh, .ps1 or .js, and fails every job with
+  # "not a valid path to a script".
+  trustedHook = pkgs.writeShellScript "domicile-trusted-job-started.sh" ''
     set -eu
     if [ "''${GITHUB_REPOSITORY:-}" != cprussin/domicile ] || [ "''${GITHUB_REF:-}" != refs/heads/main ]; then
       echo "::error::this runner runs as the person and takes only cprussin/domicile's main; $GITHUB_REPOSITORY $GITHUB_REF belongs on crux-pr" >&2
@@ -202,7 +225,7 @@
   # BEFORE any step of the job runs.  domicile-sandbox.nix's helper takes that
   # once per start, and the runner is ephemeral, so the job cannot rename
   # itself into another pull request's clone afterwards.
-  sandboxHook = pkgs.writeShellScript "domicile-sandbox-job-started" ''
+  sandboxHook = pkgs.writeShellScript "domicile-sandbox-job-started.sh" ''
     set -eu
     pr=$(${pkgs.jq}/bin/jq -r '.pull_request.number // 0' "$GITHUB_EVENT_PATH")
     ${sandboxClient}/bin/domicile-sandbox bind "$GITHUB_REPOSITORY" "$GITHUB_EVENT_NAME" "$pr" "$GITHUB_RUN_ID"
@@ -508,9 +531,12 @@
         which
         xz
         zstd # actions/cache silently falls back to gzip without it
+        util-linux # flock(1), which the shared locks are
       ]
-      # `domicile-sandbox clone <pin>`, for a job that wants a warm tree.
-      ++ lib.optional sandbox sandboxClient;
+      # `domicile-sandbox clone <pin>`, for a sandbox job that wants a warm
+      # tree, and `snapshot <slot>`, for a trusted job that has just built
+      # one.  The helper refuses each verb to the other kind of runner.
+      ++ [sandboxClient];
 
     extraEnvironment = {
       # **Load-bearing, and the reason is in chromium-build.nix**: /tmp is
@@ -529,6 +555,17 @@
         then "/tmp"
         else "/build/tmp";
 
+      # gclient updates /build/depot_tools on every call unless told not to,
+      # and that checkout is the person's: read-only to a sandbox job, which
+      # would fail its sync on the write.
+      DEPOT_TOOLS_UPDATE = lib.mkIf sandbox "0";
+
+      # See `lockDir`: the person's runners share one, named after the user.
+      DOMICILE_LOCK_NOTES =
+        if sandbox
+        then lockNotes name
+        else lockNotes config.primary-user.name;
+
       # The runner runs this before any step of every job.
       ACTIONS_RUNNER_HOOK_JOB_STARTED =
         if sandbox
@@ -541,12 +578,14 @@
     serviceOverrides =
       hardening
       // lib.optionalAttrs sandbox {
-        # Its own runner directories, and nothing else under /build: the
-        # trusted trees, the compiler cache, the locks and the other runners'
-        # directories stay read-only or out of reach.  The clone it builds in
-        # is mounted into this unit's namespace by the helper, so it is
-        # writable without being listed here.
-        ReadWritePaths = lib.mkForce [workDir (runnerTmp name)];
+        # Its own runner directories and its own lock notes, and nothing else
+        # under /build: the trusted trees, the compiler cache, the locks and
+        # the other runners' directories stay read-only or out of reach.  The
+        # clone it builds in is mounted into this unit's namespace by the
+        # helper, so it is writable without being listed here.
+        # `-`: a notes directory that is somehow missing fails the lock
+        # steps, not the whole runner.
+        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) "-${lockNotes name}"];
         # EVERY OTHER RUNNER'S DIRECTORIES, and above all the other sandbox
         # runner's, which is the same uid as this one, so no mode keeps them
         # apart:
@@ -585,9 +624,13 @@
         ];
         # Every start begins with an empty /tmp, as it does an empty work
         # directory: what one pull request's job leaves there is otherwise
-        # the next one's to find.  Root, and outside the namespace (`+`),
-        # because the directory is bound in only once the unit starts.
-        ExecStartPre = ["+${pkgs.findutils}/bin/find -H ${runnerTmp name} -mindepth 1 -delete"];
+        # the next one's to find.  Its lock notes too (see `lockDir`).  Root,
+        # and outside the namespace (`+`), because the directory is bound in
+        # only once the unit starts.
+        ExecStartPre = [
+          "+${pkgs.findutils}/bin/find -H ${runnerTmp name} -mindepth 1 -delete"
+          "-+${pkgs.findutils}/bin/find -H ${lockNotes name} -mindepth 1 -delete"
+        ];
         # Ephemeral: the listener exits 0 after its one job, and the next
         # start is what registers it again.
         Restart = lib.mkForce "always";
@@ -724,10 +767,13 @@ in {
       "d ${workDirs.pr2} 0750 ${sandboxUser} ${sandboxUser} -"
 
       # See `lockDir` above.
-      "d ${lockDir} 0750 root domicile-ci -"
+      "d ${lockDir} 0750 ${config.primary-user.name} domicile-ci -"
       "f ${lockDir}/compile-slot 0640 root domicile-ci -"
       "f ${lockDir}/render-node 0640 root domicile-ci -"
     ]
+    ++ ["d ${lockNotes config.primary-user.name} 0755 ${config.primary-user.name} domicile-ci -"]
+    ++ lib.mapAttrsToList (_: r: "d ${lockNotes r.name} 0755 ${sandboxUser} domicile-ci -")
+    (lib.filterAttrs (_: r: r.user == sandboxUser) config.services.github-runners)
     ++ lib.mapAttrsToList (_: r: "d ${runnerTmp r.name} 0700 ${r.user} ${
       if r.user == sandboxUser
       then sandboxUser
