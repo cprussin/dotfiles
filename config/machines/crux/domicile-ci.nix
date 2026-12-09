@@ -169,10 +169,18 @@
   # trusted trees' own locks: a sandbox job builds in its clone and never
   # takes one.
   #
-  # flock(1) on files root makes, in a directory only root can write.  Taking
-  # a flock needs only read access, so neither user can create, remove, swap
-  # or link one -- and a flock goes when its holder dies, so a sandbox job can
-  # hold one no longer than its unit runs.
+  # flock(1) on files root makes, in a directory the sandbox user cannot
+  # write.  Taking a flock needs only read access, so the sandbox cannot
+  # create, remove, swap or link one -- and a flock goes when its holder dies,
+  # so a sandbox job can hold one no longer than its unit runs.
+  #
+  # The directory is the person's, not root's.  The person owns /build, and
+  # systemd-tmpfiles refuses to walk from a directory one user owns into one
+  # another owns ("unsafe path transition"), so under a root-owned locks
+  # directory it would create none of the entries below -- and
+  # setup-build-mount.service's SuccessExitStatus would hide that.  It
+  # protects nothing either way: whoever owns /build can already rename this
+  # directory.
   #
   # Beside them, a directory per user for the notes the lock scripts keep --
   # who holds a lock, who waits for it, who is compiling -- writable by that
@@ -556,7 +564,9 @@
         # the other runners' directories stay read-only or out of reach.  The
         # clone it builds in is mounted into this unit's namespace by the
         # helper, so it is writable without being listed here.
-        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) "${lockDir}/${sandboxUser}"];
+        # `-`: a notes directory that is somehow missing fails the lock
+        # steps, not the whole runner.
+        ReadWritePaths = lib.mkForce [workDir (runnerTmp name) "-${lockDir}/${sandboxUser}"];
         # EVERY OTHER RUNNER'S DIRECTORIES, and above all the other sandbox
         # runner's, which is the same uid as this one, so no mode keeps them
         # apart:
@@ -734,7 +744,7 @@ in {
       "d ${workDirs.pr2} 0750 ${sandboxUser} ${sandboxUser} -"
 
       # See `lockDir` above.
-      "d ${lockDir} 0750 root domicile-ci -"
+      "d ${lockDir} 0750 ${config.primary-user.name} domicile-ci -"
       "f ${lockDir}/compile-slot 0640 root domicile-ci -"
       "f ${lockDir}/render-node 0640 root domicile-ci -"
     ]

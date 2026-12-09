@@ -52,6 +52,16 @@
   sandboxDataset = "${pool}/domicile-sandbox";
   sandboxQuota = "200G";
 
+  # What the sandbox user may keep on ${treesDataset} itself -- /build, the
+  # dataset the trees are children of: its runner work directories, its
+  # /tmp under /build/runner-tmp and its lock notes.  Those count against the
+  # trees' quota, and the notes are never emptied, so without this a pull
+  # request could leave the trusted builds short of room for good.  A user
+  # quota counts only that dataset's own files, not the trees or the clones.
+  # Sized for a checkout, a cargo target, a staged release and a link's
+  # temporaries, on both sandbox runners at once.
+  sandboxUserQuota = "60G";
+
   socketPath = "/run/domicile-sandbox.sock";
 
   # The client the runners call: `domicile-sandbox clone <pin>`.
@@ -134,6 +144,7 @@ in {
             zfs create -o mountpoint=none -o canmount=off -o quota=${sandboxQuota} ${sandboxDataset}
           fi
           zfs set quota=${sandboxQuota} ${sandboxDataset}
+          zfs set userquota@domicile-sandbox=${sandboxUserQuota} ${treesDataset}
         '';
       };
 
