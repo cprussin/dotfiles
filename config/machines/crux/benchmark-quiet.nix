@@ -20,24 +20,28 @@
   # runner's, which a pull request writes: one couldn't switch these off.
   # Dated in the last 5 minutes and not in the future.
   beat = "/build/locks/${config.primary-user.name}/benchmark-night";
-  # A skip is logged at warning (journald reads the "<4>" prefix), and no
-  # night skips them past 26 hours from the heartbeat's creation: a night
-  # ends within 23, so a beat older than that is a stray, not a night.
+  # A skip, and anything odd about one, is logged at warning (journald reads
+  # the "<4>" prefix), and no night skips them past 26 hours from the
+  # heartbeat's creation: a night ends within 23, so a beat older than that
+  # is a stray, not a night.
   quiet = pkgs.writeShellScript "benchmark-quiet.sh" ''
     if [ -f ${beat} ] && [ ! -L ${beat} ]; then
       now=$(${pkgs.coreutils}/bin/date +%s)
-      age=$(( now - $(${pkgs.coreutils}/bin/stat -c %Y ${beat}) ))
-      born=$(${pkgs.coreutils}/bin/stat -c %W ${beat})
+      # Gone since the test, or unreadable: no night to keep off.
+      mtime=$(${pkgs.coreutils}/bin/stat -c %Y ${beat}) || exit 0
+      born=$(${pkgs.coreutils}/bin/stat -c %W ${beat}) || exit 0
+      age=$(( now - mtime ))
+      if [ "$age" -lt -60 ] || [ "$age" -gt 300 ]; then
+        exit 0
+      fi
       if ! [ "$born" -gt 0 ] 2>/dev/null; then
         echo "<4>${beat} has no birth time: the 26-hour limit can't apply" >&2
       elif [ $(( now - born )) -gt $(( 26 * 3600 )) ]; then
         echo "<4>${beat} has beaten for over 26 hours: running anyway" >&2
         exit 0
       fi
-      if [ "$age" -ge -60 ] && [ "$age" -le 300 ]; then
-        echo "<4>a benchmark night is running on crux: skipping this run" >&2
-        exit 1
-      fi
+      echo "<4>a benchmark night is running on crux: skipping this run" >&2
+      exit 1
     fi
   '';
 in {
