@@ -20,30 +20,44 @@
   # runner's, which a pull request writes: one couldn't switch these off.
   # Dated in the last 5 minutes and not in the future.
   beat = "/build/locks/${config.primary-user.name}/benchmark-night";
+  # A skip is logged at warning (journald reads the "<4>" prefix), and no
+  # night skips them past 26 hours from the heartbeat's creation: a night
+  # ends within 23, so a beat older than that is a stray, not a night.
   quiet = pkgs.writeShellScript "benchmark-quiet.sh" ''
     if [ -f ${beat} ] && [ ! -L ${beat} ]; then
-      age=$(( $(${pkgs.coreutils}/bin/date +%s) - $(${pkgs.coreutils}/bin/stat -c %Y ${beat}) ))
+      now=$(${pkgs.coreutils}/bin/date +%s)
+      age=$(( now - $(${pkgs.coreutils}/bin/stat -c %Y ${beat}) ))
+      born=$(${pkgs.coreutils}/bin/stat -c %W ${beat})
+      if [ "$born" -gt 0 ] && [ $(( now - born )) -gt $(( 26 * 3600 )) ]; then
+        echo "<4>${beat} has beaten for over 26 hours: running anyway" >&2
+        exit 0
+      fi
       if [ "$age" -ge -60 ] && [ "$age" -le 300 ]; then
-        echo "a benchmark night is running on crux: skipping this run" >&2
+        echo "<4>a benchmark night is running on crux: skipping this run" >&2
         exit 1
       fi
     fi
   '';
 in {
-  systemd.services = lib.genAttrs [
-    "borgbackup-job-rsync.net"
-    "zfs-scrub"
-    "zpool-trim"
-    "nix-gc"
-    "bootstrap-chromium-tree"
-    "domicile-sandbox-gc"
-    "zfs-snapshot-frequent"
-    "zfs-snapshot-hourly"
-    "zfs-snapshot-daily"
-    "zfs-snapshot-weekly"
-    "zfs-snapshot-monthly"
-    "fwupd-refresh"
-    "systemd-tmpfiles-clean"
-    "logrotate"
-  ] (_: {serviceConfig.ExecCondition = "${quiet}";});
+  # The condition runs with `+`: as root, outside the unit's own user and
+  # sandbox, which could otherwise hide /build/locks from it (fwupd-refresh
+  # runs as its own user) and so never skip.
+  systemd.services =
+    lib.genAttrs [
+      "borgbackup-job-rsync.net"
+      "zfs-scrub"
+      "zpool-trim"
+      "nix-gc"
+      "bootstrap-chromium-tree"
+      "domicile-sandbox-gc"
+      "zfs-snapshot-frequent"
+      "zfs-snapshot-hourly"
+      "zfs-snapshot-daily"
+      "zfs-snapshot-weekly"
+      "zfs-snapshot-monthly"
+      "fwupd-refresh"
+      "systemd-tmpfiles-clean"
+      "logrotate"
+    ]
+    (_: {serviceConfig.ExecCondition = "+${quiet}";});
 }
