@@ -31,7 +31,12 @@
 # goes stale it starts Frigate again -- only if this stopped it, so a
 # recorder the person stopped stays stopped.  Like the skips, a stop held
 # for over 26 hours ends anyway, and the cameras stay on until the beat
-# goes stale and a later night begins.  A reboot starts Frigate as usual.
+# goes stale and a later night begins.  A reboot mid-night starts Frigate,
+# and the next check stops it again (the count starts over: the records are
+# on tmpfs).  Frigate started during a night (by hand, or by a deploy) runs
+# for the rest of it; the benchmark refuses to measure while it runs.  The
+# check itself, a shell and a systemctl call each minute, is the same on
+# every desktop's measurements.
 {
   config,
   lib,
@@ -63,30 +68,31 @@
     # This stopped Frigate for a night; it gave up on the night (26 hours).
     stopped="${skips}/frigate-stopped"
     gaveUp="${skips}/frigate-gave-up"
+    # Started only once the record of the stop can go with it: a failed
+    # start (the pool not imported, say) is tried again each minute.
+    start() {
+      echo "<4>$1: starting the cameras" >&2
+      ${systemctl} start frigate.service && ${pkgs.coreutils}/bin/rm -f "$stopped"
+    }
     if ! fresh; then
       ${pkgs.coreutils}/bin/rm -f "$gaveUp"
-      if [ -e "$stopped" ]; then
-        ${pkgs.coreutils}/bin/rm -f "$stopped"
-        echo "<4>the benchmark night is over: starting the cameras again" >&2
-        exec ${systemctl} start frigate.service
+      [ -e "$stopped" ] && start "the benchmark night is over"
+      exit 0
+    fi
+    if [ -e "$stopped" ]; then
+      held=$(( $(${pkgs.coreutils}/bin/date +%s) - $(${pkgs.coreutils}/bin/stat -c %Y "$stopped") ))
+      if [ -e "$gaveUp" ] || [ "$held" -lt 0 ] || [ "$held" -gt $(( 26 * 3600 )) ]; then
+        ${pkgs.coreutils}/bin/touch "$gaveUp"
+        start "the cameras have been off for over 26 hours for a benchmark night"
       fi
       exit 0
     fi
     [ -e "$gaveUp" ] && exit 0
-    if [ -e "$stopped" ]; then
-      held=$(( $(${pkgs.coreutils}/bin/date +%s) - $(${pkgs.coreutils}/bin/stat -c %Y "$stopped") ))
-      if [ "$held" -lt 0 ] || [ "$held" -gt $(( 26 * 3600 )) ]; then
-        ${pkgs.coreutils}/bin/rm -f "$stopped"
-        ${pkgs.coreutils}/bin/touch "$gaveUp"
-        echo "<4>the cameras have been off for over 26 hours for a benchmark night: starting them anyway" >&2
-        exec ${systemctl} start frigate.service
-      fi
-      exit 0
-    fi
     if ${systemctl} is-active --quiet frigate.service; then
-      ${pkgs.coreutils}/bin/touch "$stopped"
+      # Never stopped without the record that starts them again.
+      ${pkgs.coreutils}/bin/touch "$stopped" || exit 1
       echo "<4>a benchmark night is running on crux: stopping the cameras" >&2
-      exec ${systemctl} stop frigate.service
+      ${systemctl} stop frigate.service
     fi
   '';
   # A skip, and anything odd about one, is logged at warning (journald reads
