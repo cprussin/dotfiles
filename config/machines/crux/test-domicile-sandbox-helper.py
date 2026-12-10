@@ -58,6 +58,8 @@ class Fake:
         self.links = set()
         self.mounted = ""
         self.fail_chown = False
+        self.on_sleep = []
+        self.held = set()
 
     # System
     def run(self, *argv):
@@ -149,7 +151,11 @@ class Fake:
     @contextlib.contextmanager
     def lock(self, path):
         self.locked.append(path)
-        yield
+        self.held.add(path)
+        try:
+            yield
+        finally:
+            self.held.discard(path)
 
     def unit_property(self, unit, name):
         return self.units.get(unit, {}).get(name, "")
@@ -159,6 +165,12 @@ class Fake:
 
     def now(self):
         return self.clock
+
+    def sleep(self, seconds):
+        assert not self.held, "slept holding a lock"
+        self.clock += seconds
+        for hook in self.on_sleep:
+            hook()
 
     def pull_request_state(self, repository, number):
         return self.prs.get(number, "open")
@@ -322,6 +334,48 @@ class Cloning(unittest.TestCase):
             helper.clone(CONFIG, self.fake, other, PIN_A)
         self.fake.units["github-runner-domicile-pr.service"]["ActiveState"] = "inactive"
         self.assertEqual(helper.clone(CONFIG, self.fake, other, PIN_A), "/build/trees/tree-0")
+
+    def test_a_job_waits_for_the_last_job_s_runner_to_stop(self):
+        # The engine job is queued as the build job ends, and can land on the
+        # other runner while the build's runner is still stopping.
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        other = sandbox("github-runner-domicile-pr-two.service")
+        helper.bind(CONFIG, self.fake, other, "cprussin/domicile", "pull_request", "12", "101")
+        start = self.fake.clock
+        builder = self.fake.units["github-runner-domicile-pr.service"]
+        self.fake.on_sleep.append(lambda: builder.update(ActiveState="inactive") if self.fake.clock - start >= 6 else None)
+        self.assertEqual(helper.clone(CONFIG, self.fake, other, PIN_A), "/build/trees/tree-0")
+        self.assertEqual(self.fake.clock - start, 6)
+        self.assertEqual(self.fake.files["/run/domicile-sandbox/leases/pr-12"].split()[0], other.unit)
+
+    def test_a_job_that_keeps_running_is_waited_for_only_so_long(self):
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        other = sandbox("github-runner-domicile-pr-two.service")
+        helper.bind(CONFIG, self.fake, other, "cprussin/domicile", "pull_request", "12", "101")
+        start = self.fake.clock
+        with self.assertRaisesRegex(helper.Refused, "in use by github-runner-domicile-pr.service"):
+            helper.clone(CONFIG, self.fake, other, PIN_A)
+        self.assertGreaterEqual(self.fake.clock - start, CONFIG.handover)
+        self.assertLess(self.fake.clock - start, CONFIG.handover + 5)
+
+    def test_the_lock_is_taken_afresh_for_each_try(self):
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        other = sandbox("github-runner-domicile-pr-two.service")
+        helper.bind(CONFIG, self.fake, other, "cprussin/domicile", "pull_request", "12", "101")
+        self.fake.locked.clear()
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, other, PIN_A)
+        self.assertGreater(len(self.fake.locked), 1)
+
+    def test_a_waiter_whose_own_job_ended_stops_waiting(self):
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        other = sandbox("github-runner-domicile-pr-two.service")
+        helper.bind(CONFIG, self.fake, other, "cprussin/domicile", "pull_request", "12", "101")
+        self.fake.units[other.unit]["ActiveState"] = "inactive"
+        start = self.fake.clock
+        with self.assertRaisesRegex(helper.Refused, "ended while waiting"):
+            helper.clone(CONFIG, self.fake, other, PIN_A)
+        self.assertEqual(self.fake.clock, start)
 
     def test_the_clone_is_claimed_before_the_chown_finishes(self):
         # A first clone's chown takes minutes; a second job of the same pull
