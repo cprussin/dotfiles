@@ -19,10 +19,15 @@
 # through the night.  A certificate's renewal pulled in by its acme-<cert>
 # service (a new certificate deployed, or a reboot, mid-night) waits too,
 # and nginx serves the placeholder until the next daily renewal.  A unit
-# skipped in one night and due again in another runs anyway once it has
-# skipped for 26 hours.  A beat kept fresh for good still lets each unit run
-# once every 26 hours; a reboot (the records are on tmpfs) starts the count
-# again.
+# that keeps skipping, each skip within 26 hours of the last, runs anyway
+# once it has skipped for 23.5 hours (a night ends within 23), so a beat
+# kept fresh for good still lets a backup run about once a day and a daily
+# job every other day.  A skip more than 26 hours
+# after the unit's last one belongs to a new night and starts a new count,
+# so a weekly scrub skipped one Sunday night isn't let run in the middle of
+# a later one; under a beat kept fresh for good, such a weekly or monthly
+# job doesn't run at all.  A reboot (the records are on tmpfs) starts every
+# count again.
 #
 # The cameras stop too (the person's choice, 2026-12-10: a benchmark is run
 # once in a while, and a night without the recorder is a night without its
@@ -54,7 +59,7 @@
   # Dated in the last 5 minutes and not more than a minute in the future.
   beat = "/build/locks/${config.primary-user.name}/benchmark-night";
   # Root's record of when each unit's current run of skips began.  A unit
-  # that skips for over 26 hours in a row runs anyway: a night ends within
+  # that skips for over 23.5 hours in a row runs anyway: a night ends within
   # 23, so that is a stray beat, or a job keeping one fresh, not a night.
   # The heartbeat itself can't be the clock: a job can remove and remake
   # it.  The record goes as soon as the unit is let run.
@@ -124,8 +129,12 @@
   # the "<4>" prefix).  $1 is the unit.
   quiet = pkgs.writeShellScript "benchmark-quiet.sh" ''
     since="${skips}/$1"
+    # When it last skipped: a run of skips with no skip in its last 26
+    # hours was an earlier night's (a weekly job skipped once, its record
+    # left until it next ran), and a new night starts its own.
+    last="${skips}/$1.last"
     run() {
-      ${pkgs.coreutils}/bin/rm -f "$since"
+      ${pkgs.coreutils}/bin/rm -f "$since" "$last"
       exit 0
     }
     [ -f ${beat} ] && [ ! -L ${beat} ] || run
@@ -137,16 +146,26 @@
       run
     fi
     if [ -e "$since" ]; then
+      lastSkip=$(${pkgs.coreutils}/bin/stat -c %Y "$last" 2>/dev/null) || lastSkip=0
+      sinceLast=$(( now - lastSkip ))
+      if [ "$sinceLast" -gt $(( 26 * 3600 )) ]; then
+        ${pkgs.coreutils}/bin/rm -f "$since"
+      fi
+    fi
+    if [ -e "$since" ]; then
       began=$(${pkgs.coreutils}/bin/stat -c %Y "$since") || run
       skipped=$(( now - began ))
       # Negative: the clock stepped back, so how long is unknown.
-      if [ "$skipped" -lt 0 ] || [ "$skipped" -gt $(( 26 * 3600 )) ]; then
-        echo "<4>$1 has skipped for over 26 hours for a benchmark night: running anyway" >&2
+      if [ "$skipped" -lt 0 ] || [ "$skipped" -gt $(( 23 * 3600 + 1800 )) ]; then
+        echo "<4>$1 has skipped for over 23.5 hours for a benchmark night: running anyway" >&2
         run
       fi
     else
       ${pkgs.coreutils}/bin/touch "$since" || run
     fi
+    # Without the time of this skip, the next could start a new run of
+    # skips: run rather than risk that.
+    ${pkgs.coreutils}/bin/touch "$last" || run
     echo "<4>a benchmark night is running on crux: skipping this run" >&2
     exit 1
   '';
