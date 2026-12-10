@@ -117,7 +117,7 @@ def sample(state, rows, read_cgroup):
     others["videoPercentSum"] += others_video
     # Of those, anyone's session's (user.slice): a person at crux using the
     # card, which a benchmark holds against a night outright.
-    others["sessionsSmPercentSum"] = others.get("sessionsSmPercentSum", 0) + sessions_sm
+    others["sessionsSmPercentSum"] += sessions_sm
     for unit, totals in state["units"].items():
         totals["sm"], totals["fbMib"], known = now.pop(unit, (0, 0, False))
         totals["smPercentSum"] += totals["sm"]

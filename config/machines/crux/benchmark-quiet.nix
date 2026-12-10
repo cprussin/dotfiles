@@ -31,7 +31,7 @@
 }: let
   # Only the person's notes (domicile-ci.nix, `lockDir`), never a sandbox
   # runner's, which a pull request writes: one couldn't switch these off.
-  # Dated in the last 5 minutes and not in the future.
+  # Dated in the last 5 minutes and not more than a minute in the future.
   beat = "/build/locks/${config.primary-user.name}/benchmark-night";
   # Root's record of when each unit's current run of skips began.  A unit
   # that skips for over 26 hours in a row runs anyway: a night ends within
