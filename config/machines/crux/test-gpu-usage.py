@@ -31,10 +31,10 @@ IDLE = """# gpu         pid   type     sm    mem    enc    dec    jpg    ofa    
     0          -     -      -      -      -      -      -      -    -    -    -
 """
 
-check("parse", gpu_usage.parse(PMON), [(1034636, 37, 210), (1034637, 5, 30), (2201, 0, 500), (2202, 4, 64)])
+check("parse", gpu_usage.parse(PMON), [(1034636, 37, 210, 0), (1034637, 5, 30, 0), (2201, 0, 500, 20), (2202, 4, 64, 0)])
 check("parse idle", gpu_usage.parse(IDLE), [])
 check("parse nothing", gpu_usage.parse(""), [])
-check("a warning before the header", gpu_usage.parse("Warning: persistence mode is off\n" + PMON)[0], (1034636, 37, 210))
+check("a warning before the header", gpu_usage.parse("Warning: persistence mode is off\n" + PMON)[0], (1034636, 37, 210, 0))
 
 check("unit", gpu_usage.unit_of("0::/system.slice/github-runner-domicile.service\n"), "github-runner-domicile.service")
 check(
@@ -71,11 +71,13 @@ check(
 )
 check("sandbox runner", state["units"]["github-runner-domicile-pr.service"], {"smPercentSum": 10, "sm": 5, "fbMib": 30})
 check("only the runners are published", sorted(state["units"]), ["github-runner-domicile-pr.service", "github-runner-domicile.service"])
+check("everything else is one total", state["others"], {"smPercentSum": 8, "sm": 4, "fbMib": 564, "videoPercentSum": 40})
 
 # A process gone before its cgroup is read counts for nobody.
 CGROUPS.pop(1034636)
 gpu_usage.sample(state, gpu_usage.parse(PMON), read)
 check("gone", state["units"]["github-runner-domicile.service"], {"smPercentSum": 74, "sm": 0, "fbMib": 0})
+check("gone counts as someone else's", state["others"], {"smPercentSum": 49, "sm": 41, "fbMib": 774, "videoPercentSum": 60})
 
 for failure in failures:
     print(f"FAIL {failure}")

@@ -7,16 +7,20 @@ PrivatePIDs), and the driver names processes by their host PID, so
 host's namespace, maps each GPU process to the unit whose cgroup holds it,
 and keeps running totals for the CI runners' units in one world-readable
 file. A job reads the file twice and divides: its own share over that time.
-Only the runners' units are written: the sandboxed runners can read the
-file too, and no other service's or person's use of the card is theirs to
-see.
+Only the runners' units are written by name: the sandboxed runners can read
+the file too, and no other service's or person's use of the card is theirs to
+see. Everything else on the card (other services such as Frigate's decoders,
+anyone's session, a process whose cgroup couldn't be read) is one unnamed
+total, `others`, so a benchmark can show what shared the card with it.
 
 The file, rewritten after every sample:
 
     {"epoch": <when this service started>, "time": <when this was written>,
      "samples": <samples taken>,
      "units": {"<unit>": {"smPercentSum": <sum of sm %>, "sm": <last sm %>,
-                          "fbMib": <last memory>}}}
+                          "fbMib": <last memory>}},
+     "others": {"smPercentSum": ..., "sm": ..., "fbMib": ...,
+                "videoPercentSum": <sum of enc + dec + jpg %>}}
 
 A unit with no process on the card in a sample adds nothing that sample, so
 a unit's average busy between two readings of one epoch is
@@ -48,7 +52,7 @@ def unit_of(cgroup):
 
 
 def parse(pmon):
-    """[(pid, sm, fb)] from `nvidia-smi pmon -c 1 -s um`, by its header's
+    """[(pid, sm, fb, video)] from `nvidia-smi pmon -c 1 -s um`, by its header's
     column names: they differ between drivers. A "-" is nothing."""
     lines = pmon.splitlines()
     headers = [line for line in lines if line.startswith("#")]
@@ -67,7 +71,7 @@ def parse(pmon):
             value = row.get(column, "-")
             return int(value) if value.isdigit() else 0
 
-        rows.append((int(row["pid"]), number("sm"), number("fb")))
+        rows.append((int(row["pid"]), number("sm"), number("fb"), number("enc") + number("dec") + number("jpg")))
     return rows
 
 
@@ -75,16 +79,25 @@ def sample(state, rows, read_cgroup):
     """Adds one sample's rows to `state`, by unit."""
     state["samples"] += 1
     now = {}
-    for pid, sm, fb in rows:
+    others_sm, others_fb, others_video = 0, 0, 0
+    for pid, sm, fb, video in rows:
         try:
             unit = unit_of(read_cgroup(pid))
         except OSError:
-            # Gone since pmon saw it.
-            continue
+            # Gone since pmon saw it: whose it was is unknown, so it counts
+            # as someone else's, never as a runner's.
+            unit = None
         if unit is None or not unit.startswith(PUBLISHED):
+            others_sm += sm
+            others_fb += fb
+            others_video += video
             continue
         sm_total, fb_total = now.get(unit, (0, 0))
         now[unit] = (sm_total + sm, fb_total + fb)
+    others = state.setdefault("others", {"smPercentSum": 0, "sm": 0, "fbMib": 0, "videoPercentSum": 0})
+    others["sm"], others["fbMib"] = others_sm, others_fb
+    others["smPercentSum"] += others_sm
+    others["videoPercentSum"] += others_video
     for unit, totals in state["units"].items():
         totals["sm"], totals["fbMib"] = now.pop(unit, (0, 0))
         totals["smPercentSum"] += totals["sm"]
@@ -106,7 +119,7 @@ def write(path, state):
 
 
 def main(nvidia_smi, path):
-    state = {"epoch": time.time(), "samples": 0, "units": {}}
+    state = {"epoch": time.time(), "samples": 0, "units": {}, "others": {"smPercentSum": 0, "sm": 0, "fbMib": 0, "videoPercentSum": 0}}
     while True:
         # pmon samples over about a second itself, so this is the pace.
         try:
