@@ -27,16 +27,20 @@
 # The cameras stop too (the person's choice, 2026-12-10: a benchmark is run
 # once in a while, and a night without the recorder is a night without its
 # load on the card and CPU).  A root timer checks the beat every minute:
-# while it is fresh it stops Frigate, if Frigate was running, and once it
-# goes stale it starts Frigate again -- only if this stopped it, so a
-# recorder the person stopped stays stopped.  Like the skips, a stop held
-# for over 26 hours ends anyway, and the cameras stay on until the beat
-# goes stale and a later night begins.  A reboot mid-night starts Frigate,
-# and the next check stops it again (the count starts over: the records are
-# on tmpfs).  Frigate started during a night (by hand, or by a deploy) runs
-# for the rest of it; the benchmark refuses to measure while it runs.  The
-# check itself, a shell and a systemctl call each minute, is the same on
-# every desktop's measurements.
+# while it is fresh it stops Frigate, unless Frigate was already stopped
+# before the night, and once the beat goes stale it starts Frigate again.
+# (Frigate stopped by hand during a night is started at its end all the
+# same.)  The beat is written by any job on the person's runners, so the
+# cameras are guarded against one that keeps it fresh: a stop ends after 24
+# hours however fresh the beat is (a night ends within 23), and no new stop
+# comes within 20 hours of the last start, so two nights a day can't both
+# stop them (a second night then waits for the cameras and fails, unless
+# the person stops Frigate by hand).  A reboot clears both records (tmpfs),
+# so a reboot mid-night starts Frigate and the next check stops it again.
+# Frigate started during a night (by hand, or by a deploy) runs for the
+# rest of it; the benchmark refuses to measure while it runs.  The check
+# itself, a shell and a systemctl call each minute, is the same on every
+# desktop's measurements.
 {
   config,
   lib,
@@ -65,30 +69,45 @@
   systemctl = "${config.systemd.package}/bin/systemctl";
   cameras = pkgs.writeShellScript "benchmark-cameras.sh" ''
     ${fresh}
-    # This stopped Frigate for a night; it gave up on the night (26 hours).
+    now=$(${pkgs.coreutils}/bin/date +%s)
+    # Seconds since a record's mtime; a huge number if it can't be read.
+    since() {
+      mtime=$(${pkgs.coreutils}/bin/stat -c %Y "$1" 2>/dev/null) || mtime=0
+      echo $(( now - mtime ))
+    }
+    # This stopped Frigate for a night; when this last started it.
     stopped="${skips}/frigate-stopped"
-    gaveUp="${skips}/frigate-gave-up"
+    started="${skips}/frigate-started"
     # Started only once the record of the stop can go with it: a failed
     # start (the pool not imported, say) is tried again each minute.
     start() {
       echo "<4>$1: starting the cameras" >&2
-      ${systemctl} start frigate.service && ${pkgs.coreutils}/bin/rm -f "$stopped"
+      ${systemctl} start frigate.service || exit 1
+      ${pkgs.coreutils}/bin/touch "$started"
+      ${pkgs.coreutils}/bin/rm -f "$stopped"
     }
-    if ! fresh; then
-      ${pkgs.coreutils}/bin/rm -f "$gaveUp"
-      [ -e "$stopped" ] && start "the benchmark night is over"
-      exit 0
-    fi
     if [ -e "$stopped" ]; then
-      held=$(( $(${pkgs.coreutils}/bin/date +%s) - $(${pkgs.coreutils}/bin/stat -c %Y "$stopped") ))
-      if [ -e "$gaveUp" ] || [ "$held" -lt 0 ] || [ "$held" -gt $(( 26 * 3600 )) ]; then
-        ${pkgs.coreutils}/bin/touch "$gaveUp"
-        start "the cameras have been off for over 26 hours for a benchmark night"
+      held=$(since "$stopped")
+      if ! fresh; then
+        start "the benchmark night is over"
+      elif [ "$held" -lt 0 ] || [ "$held" -gt $(( 24 * 3600 )) ]; then
+        start "the cameras have been off for 24 hours for a benchmark night"
       fi
       exit 0
     fi
-    [ -e "$gaveUp" ] && exit 0
-    if ${systemctl} is-active --quiet frigate.service; then
+    fresh || exit 0
+    # Not within 20 hours of the last start (a clock stepped back counts as
+    # recent).
+    if [ -e "$started" ]; then
+      ago=$(since "$started")
+      if [ "$ago" -lt $(( 20 * 3600 )) ]; then
+        exit 0
+      fi
+    fi
+    # Running, starting, or waiting to restart after a crash: anything but
+    # stopped before the night.
+    state=$(${systemctl} show -p ActiveState --value frigate.service)
+    if [ "$state" != inactive ] && [ "$state" != failed ]; then
       # Never stopped without the record that starts them again.
       ${pkgs.coreutils}/bin/touch "$stopped" || exit 1
       echo "<4>a benchmark night is running on crux: stopping the cameras" >&2
