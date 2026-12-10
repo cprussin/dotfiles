@@ -23,6 +23,26 @@
 # skipped for 26 hours.  A beat kept fresh for good still lets each unit run
 # once every 26 hours; a reboot (the records are on tmpfs) starts the count
 # again.
+#
+# The cameras stop too (the person's choice, 2026-12-10: a benchmark is run
+# once in a while, and a night without the recorder is a night without its
+# load on the card and CPU).  A root timer checks the beat every minute:
+# while it is fresh it stops Frigate, unless Frigate was already stopped
+# before the night, and once the beat goes stale it starts Frigate again.
+# (Frigate stopped by hand during a night is started at its end all the
+# same.)  The beat is written by any job on the person's runners, so the
+# cameras are guarded against one that keeps it fresh: a stop ends after 24
+# hours however fresh the beat is (a night ends within 23), and no new stop
+# comes within 20 hours of the last start, so two nights a day can't both
+# stop them (a second night then waits for the cameras and fails, unless
+# the person stops Frigate by hand).  The records are on tmpfs, so a boot
+# counts as a start (by the uptime): a reboot mid-night, which
+# ends that night anyway, starts Frigate for 20 hours.  Frigate started
+# during a night (by hand, or by a deploy) after this stopped it runs for
+# the rest of it; one that was stopped before the night and started during
+# it is stopped again.  The benchmark refuses to measure while it runs.  The check
+# itself, a shell and a systemctl call each minute, is the same on every
+# desktop's measurements.
 {
   config,
   lib,
@@ -39,6 +59,67 @@
   # The heartbeat itself can't be the clock: a job can remove and remake
   # it.  The record goes as soon as the unit is let run.
   skips = "/var/lib/benchmark-quiet";
+  # Whether a night's beat is fresh, as `quiet` reads it.
+  fresh = ''
+    fresh() {
+      [ -f ${beat} ] && [ ! -L ${beat} ] || return 1
+      mtime=$(${pkgs.coreutils}/bin/stat -c %Y ${beat} 2>/dev/null) || return 1
+      age=$(( $(${pkgs.coreutils}/bin/date +%s) - mtime ))
+      [ "$age" -ge -60 ] && [ "$age" -le 300 ]
+    }
+  '';
+  systemctl = "${config.systemd.package}/bin/systemctl";
+  cameras = pkgs.writeShellScript "benchmark-cameras.sh" ''
+    ${fresh}
+    now=$(${pkgs.coreutils}/bin/date +%s)
+    # Seconds since a record's mtime; a huge number if it can't be read.
+    since() {
+      mtime=$(${pkgs.coreutils}/bin/stat -c %Y "$1" 2>/dev/null) || mtime=0
+      echo $(( now - mtime ))
+    }
+    # This stopped Frigate for a night; when this last started it.
+    stopped="${skips}/frigate-stopped"
+    started="${skips}/frigate-started"
+    # Started only once the record of the stop can go with it: a failed
+    # start (the pool not imported, say) is tried again each minute.
+    start() {
+      echo "<4>$1: starting the cameras" >&2
+      ${systemctl} start frigate.service || exit 1
+      # Without this record the next check could stop them again at once.
+      ${pkgs.coreutils}/bin/touch "$started" || exit 1
+      ${pkgs.coreutils}/bin/rm -f "$stopped"
+    }
+    if [ -e "$stopped" ]; then
+      held=$(since "$stopped")
+      if ! fresh; then
+        start "the benchmark night is over"
+      elif [ "$held" -lt 0 ] || [ "$held" -gt $(( 24 * 3600 - 300 )) ]; then
+        start "the cameras have been off for 24 hours for a benchmark night"
+      fi
+      exit 0
+    fi
+    fresh || exit 0
+    # Not within 20 hours of the last start, or of a boot, which clears the
+    # record (a clock stepped back counts as recent).
+    ago=$(since "$started")
+    read -r uptime _ </proc/uptime
+    uptime=''${uptime%.*}
+    if [ "$uptime" -lt "$ago" ]; then
+      ago=$uptime
+    fi
+    if [ "$ago" -lt $(( 20 * 3600 )) ]; then
+      exit 0
+    fi
+    # Running, starting, or waiting to restart after a crash: anything but
+    # stopped before the night.
+    state=$(${systemctl} show -p ActiveState --value frigate.service)
+    if [ "$state" != inactive ] && [ "$state" != failed ]; then
+      # Never stopped without the record that starts them again.
+      ${pkgs.coreutils}/bin/touch "$stopped" || exit 1
+      echo "<4>a benchmark night is running on crux: stopping the cameras" >&2
+      ${systemctl} stop frigate.service
+    fi
+  '';
   # A skip, and anything odd about one, is logged at warning (journald reads
   # the "<4>" prefix).  $1 is the unit.
   quiet = pkgs.writeShellScript "benchmark-quiet.sh" ''
@@ -73,29 +154,49 @@ in {
   # The condition runs with `+`: as root, outside the unit's own user and
   # sandbox, which could otherwise hide /build/locks from it (fwupd-refresh
   # runs as its own user) and so never skip.
-  systemd.services = lib.genAttrs ([
-      "borgbackup-job-rsync.net"
-      "zfs-scrub"
-      "zpool-trim"
-      "nix-gc"
-      "bootstrap-chromium-tree"
-      "domicile-sandbox-gc"
-      "zfs-snapshot-frequent"
-      "zfs-snapshot-hourly"
-      "zfs-snapshot-daily"
-      "zfs-snapshot-weekly"
-      "zfs-snapshot-monthly"
-      "fwupd-refresh"
-      "systemd-tmpfiles-clean"
-      "logrotate"
-      # The dynamic DNS update, every minute: the address rarely changes
-      # within a night.
-      "inadyn"
-    ]
-    # Each certificate's renewal (its timer runs daily, at a random time).
-    ++ map (cert: "acme-order-renew-${cert}") (lib.attrNames config.security.acme.certs))
-  (name: {serviceConfig.ExecCondition = "+${quiet} ${name}";});
+  systemd = {
+    services =
+      lib.genAttrs ([
+          "borgbackup-job-rsync.net"
+          "zfs-scrub"
+          "zpool-trim"
+          "nix-gc"
+          "bootstrap-chromium-tree"
+          "domicile-sandbox-gc"
+          "zfs-snapshot-frequent"
+          "zfs-snapshot-hourly"
+          "zfs-snapshot-daily"
+          "zfs-snapshot-weekly"
+          "zfs-snapshot-monthly"
+          "fwupd-refresh"
+          "systemd-tmpfiles-clean"
+          "logrotate"
+          # The dynamic DNS update, every minute: the address rarely changes
+          # within a night.
+          "inadyn"
+        ]
+        # Each certificate's renewal (its timer runs daily, at a random time).
+        ++ map (cert: "acme-order-renew-${cert}") (lib.attrNames config.security.acme.certs))
+      (name: {serviceConfig.ExecCondition = "+${quiet} ${name}";})
+      // {
+        benchmark-cameras = {
+          description = "Stop the cameras for a domicile benchmark night, and start them after";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = cameras;
+          };
+        };
+      };
 
-  # Root's alone: no job can reset a unit's run of skips.
-  systemd.tmpfiles.rules = ["d ${skips} 0700 root root -"];
+    timers.benchmark-cameras = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnCalendar = "minutely";
+        AccuracySec = "1s";
+      };
+    };
+
+    # Root's alone: no job can reset a unit's run of skips.
+    tmpfiles.rules = ["d ${skips} 0700 root root -"];
+  };
 }
