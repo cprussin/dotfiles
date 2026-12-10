@@ -6,6 +6,7 @@
     ../../modules/system/podman
 
     ./backup.nix
+    ./benchmark-quiet.nix
     ./chromium-build.nix
     ./circinus.nix
     ./claude-agent.nix

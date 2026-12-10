@@ -7,6 +7,25 @@
   pkgs,
   ...
 }: {
+  # Who may read the file: the person, whose runners run the benchmarks.
+  # Not the sandboxed pull-request runners: its `others` total follows
+  # Frigate's decoders and detector, and so what the cameras see.
+  # A static user, not DynamicUser: systemd hands a dynamic user's runtime
+  # directory back to the dynamic group as each command starts, so no group
+  # of readers could keep it.
+  # Pinned beside domicile-ci.nix's: crux's root is tmpfs, so an unpinned
+  # system user's arrival would shift other services' ids at the next boot
+  # (static-ids.nix).
+  users.users.gpu-usage = {
+    isSystemUser = true;
+    uid = 942;
+    group = "gpu-usage";
+  };
+  users.groups.gpu-usage = {
+    gid = 942;
+    members = [config.primary-user.name];
+  };
+
   systemd.services.gpu-usage = {
     description = "Each unit's share of the NVIDIA card, for CI jobs";
     wantedBy = ["multi-user.target"];
@@ -17,12 +36,12 @@
 
       # The driver lists every user's processes to any user, and a process's
       # cgroup file is world-readable, so this needs no privilege of its own.
-      DynamicUser = true;
-      RuntimeDirectory = "gpu-usage";
-      # Not preserved across a restart: with DynamicUser that would move it
-      # under /run/private, where no runner can reach it.  A reader whose
+      User = "gpu-usage";
+      Group = "gpu-usage";
+      # gpu-usage:gpu-usage 0750, made afresh on every start.  A reader whose
       # two readings straddle a restart sees the epoch change.
-      RuntimeDirectoryMode = "0755";
+      RuntimeDirectory = "gpu-usage";
+      RuntimeDirectoryMode = "0750";
 
       # /dev/nvidia* are 0666; nvidia-smi opens nothing else.
       PrivateDevices = false;
@@ -34,6 +53,7 @@
 
       CapabilityBoundingSet = "";
       NoNewPrivileges = true;
+      RemoveIPC = true;
       PrivateNetwork = true;
       PrivateTmp = true;
       ProtectSystem = "strict";
