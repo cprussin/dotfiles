@@ -179,6 +179,8 @@ in {
           "borgbackup-job-rsync.net"
           "zfs-scrub"
           "zpool-trim"
+          # nixpkgs' weekly TRIM of every filesystem, on by default.
+          "fstrim"
           "nix-gc"
           "bootstrap-chromium-tree"
           "domicile-sandbox-gc"
