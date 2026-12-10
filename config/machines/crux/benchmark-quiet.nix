@@ -35,10 +35,12 @@
 # hours however fresh the beat is (a night ends within 23), and no new stop
 # comes within 20 hours of the last start, so two nights a day can't both
 # stop them (a second night then waits for the cameras and fails, unless
-# the person stops Frigate by hand).  A reboot clears both records (tmpfs),
-# so a reboot mid-night starts Frigate and the next check stops it again.
-# Frigate started during a night (by hand, or by a deploy) runs for the
-# rest of it; the benchmark refuses to measure while it runs.  The check
+# the person stops Frigate by hand).  The records are on tmpfs, so a boot
+# counts as a start (by the uptime): a reboot mid-night, which
+# ends that night anyway, starts Frigate for 20 hours.  Frigate started
+# during a night (by hand, or by a deploy) after this stopped it runs for
+# the rest of it; one that was stopped before the night and started during
+# it is stopped again.  The benchmark refuses to measure while it runs.  The check
 # itself, a shell and a systemctl call each minute, is the same on every
 # desktop's measurements.
 {
@@ -83,26 +85,30 @@
     start() {
       echo "<4>$1: starting the cameras" >&2
       ${systemctl} start frigate.service || exit 1
-      ${pkgs.coreutils}/bin/touch "$started"
+      # Without this record the next check could stop them again at once.
+      ${pkgs.coreutils}/bin/touch "$started" || exit 1
       ${pkgs.coreutils}/bin/rm -f "$stopped"
     }
     if [ -e "$stopped" ]; then
       held=$(since "$stopped")
       if ! fresh; then
         start "the benchmark night is over"
-      elif [ "$held" -lt 0 ] || [ "$held" -gt $(( 24 * 3600 )) ]; then
+      elif [ "$held" -lt 0 ] || [ "$held" -gt $(( 24 * 3600 - 300 )) ]; then
         start "the cameras have been off for 24 hours for a benchmark night"
       fi
       exit 0
     fi
     fresh || exit 0
-    # Not within 20 hours of the last start (a clock stepped back counts as
-    # recent).
-    if [ -e "$started" ]; then
-      ago=$(since "$started")
-      if [ "$ago" -lt $(( 20 * 3600 )) ]; then
-        exit 0
-      fi
+    # Not within 20 hours of the last start, or of a boot, which clears the
+    # record (a clock stepped back counts as recent).
+    ago=$(since "$started")
+    read -r uptime _ </proc/uptime
+    uptime=''${uptime%.*}
+    if [ "$uptime" -lt "$ago" ]; then
+      ago=$uptime
+    fi
+    if [ "$ago" -lt $(( 20 * 3600 )) ]; then
+      exit 0
     fi
     # Running, starting, or waiting to restart after a crash: anything but
     # stopped before the night.
