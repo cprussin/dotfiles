@@ -7,6 +7,11 @@
   pkgs,
   ...
 }: {
+  # Who may read the file: the person, whose runners run the benchmarks.
+  # Not the sandboxed pull-request runners: its `others` total follows
+  # Frigate's decoders and detector, and so what the cameras see.
+  users.groups.gpu-usage.members = [config.primary-user.name];
+
   systemd.services.gpu-usage = {
     description = "Each unit's share of the NVIDIA card, for CI jobs";
     wantedBy = ["multi-user.target"];
@@ -22,7 +27,11 @@
       # Not preserved across a restart: with DynamicUser that would move it
       # under /run/private, where no runner can reach it.  A reader whose
       # two readings straddle a restart sees the epoch change.
-      RuntimeDirectoryMode = "0755";
+      RuntimeDirectoryMode = "0750";
+      # The directory is the service's own (DynamicUser), so only root can
+      # hand it to the readers' group; again on every start, as it's made
+      # afresh each time.
+      ExecStartPre = ["+${pkgs.coreutils}/bin/chgrp gpu-usage /run/gpu-usage"];
 
       # /dev/nvidia* are 0666; nvidia-smi opens nothing else.
       PrivateDevices = false;

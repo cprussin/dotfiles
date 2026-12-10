@@ -11,6 +11,16 @@
 # small, but the benchmark holds services that come and go to under a second
 # of CPU over a launch.  A run already under way when the night starts
 # carries on; the night waits for it to end.
+#
+# A skipped run isn't made up (a timer's Persistent= only catches up time
+# the machine was off): each runs at its next time after the night, so a
+# night across the 1st loses that month's snapshot, and a weekly scrub,
+# trim or garbage collection waits a week.  The dynamic DNS doesn't update
+# through the night.  A certificate's renewal pulled in by its acme-<cert>
+# service (a new certificate deployed, or a reboot, mid-night) waits too,
+# and nginx serves the placeholder until the next daily renewal.  A unit
+# skipped in one night and due again in another runs anyway once it has
+# skipped for 26 hours.
 {
   config,
   lib,
@@ -21,29 +31,39 @@
   # runner's, which a pull request writes: one couldn't switch these off.
   # Dated in the last 5 minutes and not in the future.
   beat = "/build/locks/${config.primary-user.name}/benchmark-night";
+  # Root's record of when each unit's current run of skips began.  A unit
+  # that skips for over 26 hours in a row runs anyway: a night ends within
+  # 23, so that is a stray beat, or a job keeping one fresh, not a night.
+  # The heartbeat itself can't be the clock: a job can remove and remake
+  # it.  The record goes as soon as the unit is let run.
+  skips = "/var/lib/benchmark-quiet";
   # A skip, and anything odd about one, is logged at warning (journald reads
-  # the "<4>" prefix), and no night skips them past 26 hours from the
-  # heartbeat's creation: a night ends within 23, so a beat older than that
-  # is a stray, not a night.
+  # the "<4>" prefix).  $1 is the unit.
   quiet = pkgs.writeShellScript "benchmark-quiet.sh" ''
-    if [ -f ${beat} ] && [ ! -L ${beat} ]; then
-      now=$(${pkgs.coreutils}/bin/date +%s)
-      # Gone since the test, or unreadable: no night to keep off.
-      mtime=$(${pkgs.coreutils}/bin/stat -c %Y ${beat}) || exit 0
-      born=$(${pkgs.coreutils}/bin/stat -c %W ${beat}) || exit 0
-      age=$(( now - mtime ))
-      if [ "$age" -lt -60 ] || [ "$age" -gt 300 ]; then
-        exit 0
-      fi
-      if ! [ "$born" -gt 0 ] 2>/dev/null; then
-        echo "<4>${beat} has no birth time: the 26-hour limit can't apply" >&2
-      elif [ $(( now - born )) -gt $(( 26 * 3600 )) ]; then
-        echo "<4>${beat} has beaten for over 26 hours: running anyway" >&2
-        exit 0
-      fi
-      echo "<4>a benchmark night is running on crux: skipping this run" >&2
-      exit 1
+    since="${skips}/$1"
+    run() {
+      ${pkgs.coreutils}/bin/rm -f "$since"
+      exit 0
+    }
+    [ -f ${beat} ] && [ ! -L ${beat} ] || run
+    now=$(${pkgs.coreutils}/bin/date +%s)
+    # Gone since the test, or unreadable: no night to keep off.
+    mtime=$(${pkgs.coreutils}/bin/stat -c %Y ${beat} 2>/dev/null) || run
+    age=$(( now - mtime ))
+    if [ "$age" -lt -60 ] || [ "$age" -gt 300 ]; then
+      run
     fi
+    if [ -e "$since" ]; then
+      began=$(${pkgs.coreutils}/bin/stat -c %Y "$since") || run
+      if [ $(( now - began )) -gt $(( 26 * 3600 )) ]; then
+        echo "<4>$1 has skipped for over 26 hours for a benchmark night: running anyway" >&2
+        run
+      fi
+    else
+      ${pkgs.coreutils}/bin/touch "$since" || run
+    fi
+    echo "<4>a benchmark night is running on crux: skipping this run" >&2
+    exit 1
   '';
 in {
   # The condition runs with `+`: as root, outside the unit's own user and
@@ -70,5 +90,8 @@ in {
     ]
     # Each certificate's renewal (its timer runs daily, at a random time).
     ++ map (cert: "acme-order-renew-${cert}") (lib.attrNames config.security.acme.certs))
-  (_: {serviceConfig.ExecCondition = "+${quiet}";});
+  (name: {serviceConfig.ExecCondition = "+${quiet} ${name}";});
+
+  # Root's alone: no job can reset a unit's run of skips.
+  systemd.tmpfiles.rules = ["d ${skips} 0700 root root -"];
 }
