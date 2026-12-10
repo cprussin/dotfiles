@@ -9,7 +9,8 @@ and keeps running totals for the CI runners' units in one file, readable
 only by the person whose runners run the benchmarks (gpu-usage.nix): never
 by the sandboxed pull-request runners, since `others` follows Frigate's work,
 and so what the cameras see. A job reads the file twice and divides: its own
-share over that time. Only the runners' units are written by name. Everything else on the card (other services such as Frigate's decoders,
+share over that time. Only the runners' units are written by name.
+Everything else on the card (other services such as Frigate's decoders,
 anyone's session, a process whose cgroup couldn't be read) is one unnamed
 total, `others`, so a benchmark can show what shared the card with it.
 

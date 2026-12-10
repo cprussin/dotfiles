@@ -55,7 +55,9 @@
     fi
     if [ -e "$since" ]; then
       began=$(${pkgs.coreutils}/bin/stat -c %Y "$since") || run
-      if [ $(( now - began )) -gt $(( 26 * 3600 )) ]; then
+      skipped=$(( now - began ))
+      # Negative: the clock stepped back, so how long is unknown.
+      if [ "$skipped" -lt 0 ] || [ "$skipped" -gt $(( 26 * 3600 )) ]; then
         echo "<4>$1 has skipped for over 26 hours for a benchmark night: running anyway" >&2
         run
       fi
