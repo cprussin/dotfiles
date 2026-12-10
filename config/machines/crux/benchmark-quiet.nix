@@ -6,10 +6,11 @@
 # the night would land in some desktops' measurements and not others', and
 # the benchmark's summary refuses to publish a night where one ran.
 #
-# The ZFS snapshots, firmware-metadata refresh, temporary-file clean-up and
-# log rotation pause too: each is small, but the benchmark holds services
-# that come and go to under a second of CPU over a launch.  A run already
-# under way when the night starts carries on; the night waits for it to end.
+# The ZFS snapshots, firmware-metadata refresh, temporary-file clean-up, log
+# rotation, dynamic DNS update and certificate renewals pause too: each is
+# small, but the benchmark holds services that come and go to under a second
+# of CPU over a launch.  A run already under way when the night starts
+# carries on; the night waits for it to end.
 {
   config,
   lib,
@@ -48,8 +49,7 @@ in {
   # The condition runs with `+`: as root, outside the unit's own user and
   # sandbox, which could otherwise hide /build/locks from it (fwupd-refresh
   # runs as its own user) and so never skip.
-  systemd.services =
-    lib.genAttrs [
+  systemd.services = lib.genAttrs ([
       "borgbackup-job-rsync.net"
       "zfs-scrub"
       "zpool-trim"
@@ -64,6 +64,11 @@ in {
       "fwupd-refresh"
       "systemd-tmpfiles-clean"
       "logrotate"
+      # The dynamic DNS update, every minute: the address rarely changes
+      # within a night.
+      "inadyn"
     ]
-    (_: {serviceConfig.ExecCondition = "+${quiet}";});
+    # Each certificate's renewal (its timer runs daily, at a random time).
+    ++ map (cert: "acme-order-renew-${cert}") (lib.attrNames config.security.acme.certs))
+  (_: {serviceConfig.ExecCondition = "+${quiet}";});
 }
