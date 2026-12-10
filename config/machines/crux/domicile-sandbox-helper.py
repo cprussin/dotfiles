@@ -51,6 +51,10 @@ class Refused(Exception):
     """A request this helper will not carry out; the message goes to the caller."""
 
 
+class Busy(Refused):
+    """The clone is another live start's; `clone` waits a while for it to end."""
+
+
 class Config:
     def __init__(self, env):
         self.pool_dataset = env["TREES_DATASET"]  # e.g. tank-fast/chromium
@@ -66,6 +70,12 @@ class Config:
         self.keep = int(env.get("KEEP_SNAPSHOTS", "2"))
         self.idle_days = int(env.get("IDLE_DAYS", "7"))
         self.run_days = int(env.get("RUN_DAYS", "1"))
+        # How long a job waits for the start that holds its clone to end.  A
+        # pull request's engine job is queued the moment its build job ends,
+        # and often lands on the other runner while the build's runner is
+        # still stopping: that start ends seconds later, as an ephemeral
+        # runner's does.  A job that is really still running does not.
+        self.handover = int(env.get("HANDOVER_SECONDS", "300"))
 
 
 class System:
@@ -161,6 +171,9 @@ class System:
 
     def now(self):
         return time.time()
+
+    def sleep(self, seconds):
+        time.sleep(seconds)
 
     def pull_request_state(self, repository, number):
         request = urllib.request.Request(
@@ -360,8 +373,22 @@ def clone(config, system, caller, pin, wanted=None):
     if not PIN.fullmatch(pin):
         raise Refused(f"{pin!r} is not a Chromium pin")
     key = bound_key(config, system, caller)
-    with system.lock(key_lock(config, key)):
-        return claim(config, system, caller, key, pin, wanted)
+    deadline = system.now() + config.handover
+    while True:
+        # The lock is let go between tries, so the holder's own later steps
+        # are never kept waiting behind this one.
+        with system.lock(key_lock(config, key)):
+            try:
+                return claim(config, system, caller, key, pin, wanted)
+            except Busy:
+                if system.now() >= deadline:
+                    raise
+        # A caller that is gone stops its wait: else a job could leave
+        # requests polling here after it ended, holding the socket's few
+        # connections from the next job's `bind`.
+        if not live(system, f"{caller.unit} {caller.invocation}"):
+            raise Refused(f"{caller.unit} ended while waiting for its clone")
+        system.sleep(2)
 
 
 def claim(config, system, caller, key, pin, wanted):
@@ -369,7 +396,7 @@ def claim(config, system, caller, key, pin, wanted):
     holder = system.read(lease)
     me = f"{caller.unit} {caller.invocation}"
     if holder is not None and holder.strip() != me and live(system, holder):
-        raise Refused(f"{key}'s clone is in use by {holder.split()[0]}")
+        raise Busy(f"{key}'s clone is in use by {holder.split()[0]}")
     if holder is not None and holder.strip() == me:
         # A second step of the same job: already mounted where it belongs.
         mounted = system.read(f"{lease}.target")
@@ -556,7 +583,10 @@ def serve():
     except Exception as error:  # noqa: BLE001 -- the caller is owed an answer
         reply = f"error the helper failed: {type(error).__name__}: {error}"
     print(reply, file=sys.stderr)
-    connection.sendall((reply + "\n").encode())
+    try:
+        connection.sendall((reply + "\n").encode())
+    except OSError:
+        pass  # the caller left while it waited; nobody to answer
     connection.close()
 
 
