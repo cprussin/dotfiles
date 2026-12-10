@@ -71,7 +71,7 @@ check(
 )
 check("sandbox runner", state["units"]["github-runner-domicile-pr.service"], {"smPercentSum": 10, "sm": 5, "fbMib": 30, "smSamples": 2})
 check("only the runners are published", sorted(state["units"]), ["github-runner-domicile-pr.service", "github-runner-domicile.service"])
-check("everything else is one total", state["others"], {"smPercentSum": 8, "sm": 4, "fbMib": 564, "videoPercentSum": 40, "video": 20})
+check("everything else is one total", state["others"], {"smPercentSum": 8, "sm": 4, "fbMib": 564, "videoPercentSum": 40, "video": 20, "sessionsSmPercentSum": 0})
 
 # A runner whose sm pmon never gives ("-") adds 0 and no sample.
 DASH = PMON.replace("    0     1034637     G      5 ", "    0     1034637     G      - ")
@@ -79,11 +79,17 @@ blind = {"samples": 0, "units": {}}
 gpu_usage.sample(blind, gpu_usage.parse(DASH), read)
 check("no sm sample", blind["units"]["github-runner-domicile-pr.service"], {"smPercentSum": 0, "sm": 0, "fbMib": 30, "smSamples": 0})
 
+# A session's process on the card counts in `others` and in its sessions' part.
+SESSION = {**CGROUPS, 2202: "0::/user.slice/user-1000.slice/session-2.scope\n"}
+mine = {"samples": 0, "units": {}}
+gpu_usage.sample(mine, gpu_usage.parse(PMON), SESSION.__getitem__)
+check("a session's use", (mine["others"]["smPercentSum"], mine["others"]["sessionsSmPercentSum"]), (4, 4))
+
 # A process gone before its cgroup is read counts for no runner, only in `others`.
 CGROUPS.pop(1034636)
 gpu_usage.sample(state, gpu_usage.parse(PMON), read)
 check("gone", state["units"]["github-runner-domicile.service"], {"smPercentSum": 74, "sm": 0, "fbMib": 0, "smSamples": 2})
-check("gone counts as someone else's", state["others"], {"smPercentSum": 49, "sm": 41, "fbMib": 774, "videoPercentSum": 60, "video": 20})
+check("gone counts as someone else's", state["others"], {"smPercentSum": 49, "sm": 41, "fbMib": 774, "videoPercentSum": 60, "video": 20, "sessionsSmPercentSum": 0})
 
 for failure in failures:
     print(f"FAIL {failure}")

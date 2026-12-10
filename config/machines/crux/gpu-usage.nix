@@ -13,11 +13,18 @@
   # A static user, not DynamicUser: systemd hands a dynamic user's runtime
   # directory back to the dynamic group as each command starts, so no group
   # of readers could keep it.
+  # Pinned beside domicile-ci.nix's: crux's root is tmpfs, so an unpinned
+  # system user's arrival would shift other services' ids at the next boot
+  # (static-ids.nix).
   users.users.gpu-usage = {
     isSystemUser = true;
+    uid = 942;
     group = "gpu-usage";
   };
-  users.groups.gpu-usage.members = [config.primary-user.name];
+  users.groups.gpu-usage = {
+    gid = 942;
+    members = [config.primary-user.name];
+  };
 
   systemd.services.gpu-usage = {
     description = "Each unit's share of the NVIDIA card, for CI jobs";
@@ -46,6 +53,7 @@
 
       CapabilityBoundingSet = "";
       NoNewPrivileges = true;
+      RemoveIPC = true;
       PrivateNetwork = true;
       PrivateTmp = true;
       ProtectSystem = "strict";

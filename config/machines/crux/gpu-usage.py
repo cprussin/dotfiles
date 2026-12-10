@@ -23,7 +23,9 @@ The file, rewritten after every sample:
                           "smSamples": <samples where pmon gave its sm>}},
      "others": {"smPercentSum": ..., "sm": ..., "fbMib": ...,
                 "videoPercentSum": <sum of enc + dec + jpg %>,
-                "video": <last enc + dec + jpg %>}}
+                "video": <last enc + dec + jpg %>,
+                "sessionsSmPercentSum": <the part of smPercentSum from
+                                         anyone's session, user.slice>}}
 
 pmon prints "-" for a process's sm when the driver has no sample of it: that
 adds 0, and `smSamples` doesn't count it, so a reader can tell a card that
@@ -80,9 +82,8 @@ def parse(pmon):
             return int(value) if value.isdigit() else 0
 
         sm = row.get("sm", "-")
-        rows.append(
-            (int(row["pid"]), int(sm) if sm.isdigit() else None, number("fb"), number("enc") + number("dec") + number("jpg"))
-        )
+        video = number("enc") + number("dec") + number("jpg")
+        rows.append((int(row["pid"]), int(sm) if sm.isdigit() else None, number("fb"), video))
     return rows
 
 
@@ -91,17 +92,22 @@ def sample(state, rows, read_cgroup):
     state["samples"] += 1
     now = {}
     others_sm, others_fb, others_video = 0, 0, 0
+    sessions_sm = 0
     for pid, sm, fb, video in rows:
         try:
-            unit = unit_of(read_cgroup(pid))
+            cgroup = read_cgroup(pid)
+            unit = unit_of(cgroup)
         except OSError:
             # Gone since pmon saw it: whose it was is unknown, so it counts
-            # as someone else's, never as a runner's.
-            unit = None
+            # as someone else's, never as a runner's (a runner's own process
+            # that ended between the two reads lands here too).
+            cgroup, unit = "", None
         if unit is None or not unit.startswith(PUBLISHED):
             others_sm += sm or 0
             others_fb += fb
             others_video += video
+            if "0::/user.slice/" in cgroup:
+                sessions_sm += sm or 0
             continue
         sm_total, fb_total, known = now.get(unit, (0, 0, False))
         now[unit] = (sm_total + (sm or 0), fb_total + fb, known or sm is not None)
@@ -109,6 +115,9 @@ def sample(state, rows, read_cgroup):
     others["sm"], others["fbMib"], others["video"] = others_sm, others_fb, others_video
     others["smPercentSum"] += others_sm
     others["videoPercentSum"] += others_video
+    # Of those, anyone's session's (user.slice): a person at crux using the
+    # card, which a benchmark holds against a night outright.
+    others["sessionsSmPercentSum"] = others.get("sessionsSmPercentSum", 0) + sessions_sm
     for unit, totals in state["units"].items():
         totals["sm"], totals["fbMib"], known = now.pop(unit, (0, 0, False))
         totals["smPercentSum"] += totals["sm"]
@@ -118,7 +127,7 @@ def sample(state, rows, read_cgroup):
 
 
 def new_others():
-    return {"smPercentSum": 0, "sm": 0, "fbMib": 0, "videoPercentSum": 0, "video": 0}
+    return {"smPercentSum": 0, "sm": 0, "fbMib": 0, "videoPercentSum": 0, "video": 0, "sessionsSmPercentSum": 0}
 
 
 def read_cgroup(pid):

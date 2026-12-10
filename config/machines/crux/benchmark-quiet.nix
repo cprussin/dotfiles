@@ -20,7 +20,9 @@
 # service (a new certificate deployed, or a reboot, mid-night) waits too,
 # and nginx serves the placeholder until the next daily renewal.  A unit
 # skipped in one night and due again in another runs anyway once it has
-# skipped for 26 hours.
+# skipped for 26 hours.  A beat kept fresh for good still lets each unit run
+# once every 26 hours; a reboot (the records are on tmpfs) starts the count
+# again.
 {
   config,
   lib,
