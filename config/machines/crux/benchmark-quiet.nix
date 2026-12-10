@@ -28,7 +28,9 @@
       now=$(${pkgs.coreutils}/bin/date +%s)
       age=$(( now - $(${pkgs.coreutils}/bin/stat -c %Y ${beat}) ))
       born=$(${pkgs.coreutils}/bin/stat -c %W ${beat})
-      if [ "$born" -gt 0 ] && [ $(( now - born )) -gt $(( 26 * 3600 )) ]; then
+      if ! [ "$born" -gt 0 ] 2>/dev/null; then
+        echo "<4>${beat} has no birth time: the 26-hour limit can't apply" >&2
+      elif [ $(( now - born )) -gt $(( 26 * 3600 )) ]; then
         echo "<4>${beat} has beaten for over 26 hours: running anyway" >&2
         exit 0
       fi

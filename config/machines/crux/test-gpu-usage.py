@@ -73,7 +73,7 @@ check("sandbox runner", state["units"]["github-runner-domicile-pr.service"], {"s
 check("only the runners are published", sorted(state["units"]), ["github-runner-domicile-pr.service", "github-runner-domicile.service"])
 check("everything else is one total", state["others"], {"smPercentSum": 8, "sm": 4, "fbMib": 564, "videoPercentSum": 40})
 
-# A process gone before its cgroup is read counts for nobody.
+# A process gone before its cgroup is read counts for no runner, only in `others`.
 CGROUPS.pop(1034636)
 gpu_usage.sample(state, gpu_usage.parse(PMON), read)
 check("gone", state["units"]["github-runner-domicile.service"], {"smPercentSum": 74, "sm": 0, "fbMib": 0})
