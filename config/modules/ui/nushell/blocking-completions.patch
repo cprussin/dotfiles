@@ -1,0 +1,23 @@
+--- a/crates/nu-cli/src/completions/completer.rs
++++ b/crates/nu-cli/src/completions/completer.rs
+@@ -2430,6 +2430,20 @@
+             }
+         }
+ 
++        // dotfiles: wait for the worker, as older nushell did, so keys
++        // typed ahead of a Tab (e.g. Enter) apply to the completed line.
++        if self.worker.as_ref().is_some_and(|worker| worker.pending.is_some()) {
++            let deadline = Instant::now() + Duration::from_secs(30);
++            while let Some(remaining) = deadline.checked_duration_since(Instant::now()) {
++                let Some(done) = self.recv_completed(remaining) else {
++                    break;
++                };
++                if self.fold_completed(done) {
++                    return self.complete(line, pos);
++                }
++            }
++        }
++
+         CompletionResult::stale_or_pending(fallback, CompletionOrigin::new(line, pos))
+             .with_partial(partial)
+     }
