@@ -412,13 +412,19 @@ def claim(config, system, caller, key, pin, wanted):
 
     dataset = f"{config.sandbox_dataset}/{key}"
     existing = system.zfs(
-        "list", "-H", "-o", "name,domicile:slot,domicile:chowned", "-r", "-d", "1", config.sandbox_dataset,
+        "list", "-H", "-o", "name,domicile:slot,domicile:chowned,origin", "-r", "-d", "1", config.sandbox_dataset,
     )
-    slot, chowned = None, False
+    slot, chowned, was = None, False, None
     for line in existing.splitlines():
-        name, value, done = (line.split("\t") + ["", ""])[:3]
+        name, value, done, source = (line.split("\t") + ["", "", ""])[:4]
         if name == dataset:
-            slot, chowned = value, done == "yes"
+            slot, chowned, was = value, done == "yes", source
+    if slot is not None and wanted is not None and was != wanted:
+        # A run's key outlives its attempts: a re-run of the whole run builds
+        # and snapshots afresh, and asks for exactly that snapshot.  The old
+        # clone is this run's alone and its claim is now this start's.
+        system.zfs("destroy", dataset)
+        slot, chowned = None, False
     fresh = slot is None
     if fresh:
         snapshots = tree_snapshots(config, system)

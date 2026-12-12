@@ -195,13 +195,13 @@
   lockDir = "/build/locks";
   lockNotes = name: "${lockDir}/${name}";
 
-  # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS -- once this is true.  A
-  # job-started hook fails any job that is not a push to main, a schedule, or
-  # a dispatch from main, so a workflow edit on a branch cannot route pull
-  # request code onto a runner that runs as the person.  It stays off until
-  # cprussin/domicile routes its pull request jobs to `crux-pr` (step 4):
-  # turned on first, it would fail every engine pull request until then.
-  trustedRunnersRefuseOtherJobs = false;
+  # THE TRUSTED RUNNERS TAKE ONLY MAIN'S OWN JOBS.  A job-started hook fails
+  # any job that is not a push to main, a schedule, or a dispatch from main, so
+  # a workflow edit on a branch (or a pushed tag, which can name any commit)
+  # cannot route other code onto a runner that runs as the person.
+  # cprussin/domicile routes every other run to `crux-pr`, and its
+  # expressions-stay-out-of-code.ts holds its workflows to the same test.
+  trustedRunnersRefuseOtherJobs = true;
 
   # Both hooks' names end in `.sh`: the runner refuses a job-started hook
   # whose path does not end in .sh, .ps1 or .js, and fails every job with

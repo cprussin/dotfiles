@@ -86,7 +86,9 @@ class Fake:
                             f"{name}\t{props.get('creation', 0)}\t{props.get('domicile:last-used', '-')}\t{props.get('origin', '-')}"
                         )
                     else:
-                        rows.append(f"{name}\t{props.get('domicile:slot', '-')}\t{props.get('domicile:chowned', '-')}")
+                        rows.append(
+                            f"{name}\t{props.get('domicile:slot', '-')}\t{props.get('domicile:chowned', '-')}\t{props.get('origin', '-')}"
+                        )
             return "\n".join(rows) + "\n"
         if verb == "list":
             name = args[-1]
@@ -314,6 +316,39 @@ class Cloning(unittest.TestCase):
         helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "push", "0", "5")
         with self.assertRaises(helper.Refused):
             helper.clone(CONFIG, fake, sandbox(), PIN_A, "tank/home@x")
+
+    def test_a_re_run_asking_for_another_snapshot_gets_a_fresh_clone_of_it(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        first = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "push", "0", "5")
+        self.assertEqual(helper.clone(CONFIG, fake, sandbox(), PIN_A, first), "/build/trees/tree-0")
+        # The whole run again: same run id, a new start, a new build and snapshot.
+        fake.clock += 60
+        tree(fake, "tree-1", PIN_A)
+        second = helper.snapshot(CONFIG, fake, trusted(), "tree-1")
+        nxt = "6" * 32
+        fake.units["github-runner-domicile-pr.service"]["InvocationID"] = nxt
+        caller = helper.Caller(990, "github-runner-domicile-pr.service", nxt)
+        helper.bind(CONFIG, fake, caller, "cprussin/domicile", "push", "0", "5")
+        fake.ran.clear()
+        self.assertEqual(helper.clone(CONFIG, fake, caller, PIN_A, second), "/build/trees/tree-1")
+        self.assertEqual(fake.datasets[f"{SANDBOX}/run-5"]["origin"], second)
+        self.assertIn(("zfs", "destroy", f"{SANDBOX}/run-5"), fake.ran)
+
+    def test_the_same_snapshot_again_reuses_the_clone(self):
+        fake = Fake()
+        tree(fake, "tree-0", PIN_A)
+        first = helper.snapshot(CONFIG, fake, trusted(), "tree-0")
+        helper.bind(CONFIG, fake, sandbox(), "cprussin/domicile", "push", "0", "5")
+        helper.clone(CONFIG, fake, sandbox(), PIN_A, first)
+        nxt = "6" * 32
+        fake.units["github-runner-domicile-pr.service"]["InvocationID"] = nxt
+        caller = helper.Caller(990, "github-runner-domicile-pr.service", nxt)
+        helper.bind(CONFIG, fake, caller, "cprussin/domicile", "push", "0", "5")
+        fake.ran.clear()
+        self.assertEqual(helper.clone(CONFIG, fake, caller, PIN_A, first), "/build/trees/tree-0")
+        self.assertFalse([argv for argv in fake.ran if argv[:2] in (("zfs", "clone"), ("zfs", "destroy"))])
 
     def test_the_next_job_of_the_pull_request_reuses_its_clone_without_a_chown(self):
         helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
