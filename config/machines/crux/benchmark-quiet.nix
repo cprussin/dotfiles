@@ -52,7 +52,7 @@
 # While a night's beat is fresh and Frigate is stopped, the check also
 # keeps a flag up that lets gpu-usage.nix write the night view, the GPU
 # readings the sandboxed measuring job reads.  The check
-# itself, a shell and a systemctl call each minute, is the same on every
+# itself, a shell and two systemctl calls each minute, is the same on every
 # desktop's measurements.
 {
   config,
