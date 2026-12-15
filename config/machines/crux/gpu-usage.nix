@@ -1,10 +1,10 @@
 # The CI runners' share of the NVIDIA card in /run/gpu-usage/units.json, for
 # jobs that can't see it themselves: their PID namespace (domicile-ci.nix,
-# PrivatePIDs) hides every process from `nvidia-smi pmon`.  domicile's crux
-# benchmarks read their runner unit's share from it.  See gpu-usage.py.
+# PrivatePIDs) hides every process from `nvidia-smi pmon`.  See gpu-usage.py.
 #
 # The benchmark's measuring job runs on a sandboxed runner, so it reads the
-# night view instead: the same file, in /run/gpu-usage-night, which the CI
+# night view instead: a file of the same shape with totals of its own, in
+# /run/gpu-usage-night, which the CI
 # group may read, written only while a benchmark night has the cameras
 # stopped (benchmark-quiet.nix raises the flag).
 {
