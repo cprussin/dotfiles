@@ -33,11 +33,13 @@
 #
 # The cameras stop too (the person's choice, 2026-12-10: a benchmark is run
 # once in a while, and a night without the recorder is a night without its
-# load on the card and CPU).  A root timer checks the beat every minute:
-# while it is fresh it stops Frigate, unless Frigate was already stopped
-# before the night, and once the beat goes stale it starts Frigate again.
-# (Frigate stopped by hand during a night is started at its end all the
-# same.)  The beat can be written by any job on the person's runners, which
+# load on the card and CPU), and so do Syncthing and Immich (the person's
+# choice, 2026-12-15: their scans and jobs burst over the night's
+# windows).  A root timer checks the beat every minute: while it is fresh
+# it stops each of them that is running, and once the beat goes stale it
+# starts again those it stopped; one already stopped before the night
+# stays stopped.  (One stopped by hand during a night is started at its end
+# all the same.)  Below, "the cameras" and Frigate stand for all of them.  The beat can be written by any job on the person's runners, which
 # take only main's own (domicile-ci.nix), so the
 # cameras are guarded against one that keeps it fresh: a stop ends after 24
 # hours however fresh the beat is (a night ends within 23), and no new stop
@@ -86,8 +88,16 @@
   # it is up, since outside a night that view would follow the cameras.
   # Root's alone, on tmpfs: a boot drops it.
   nightFlag = "/run/benchmark-night/cameras-off";
+  # Stopped for a night, in this order, and started after in the reverse.
+  paused = ["frigate.service" "syncthing.service" "immich-server.service" "immich-machine-learning.service"];
   cameras = pkgs.writeShellScript "benchmark-cameras.sh" ''
     ${fresh}
+    units="${lib.concatStringsSep " " paused}"
+    reversed="${lib.concatStringsSep " " (lib.reverseList paused)}"
+    stoppedState() {
+      state=$(${systemctl} show -p ActiveState --value "$1")
+      [ "$state" = inactive ] || [ "$state" = failed ]
+    }
     now=$(${pkgs.coreutils}/bin/date +%s)
     # However this check ends, after what it did to Frigate.
     flag() {
@@ -104,14 +114,23 @@
       mtime=$(${pkgs.coreutils}/bin/stat -c %Y "$1" 2>/dev/null) || mtime=0
       echo $(( now - mtime ))
     }
-    # This stopped Frigate for a night; when this last started it.
+    # The units this stopped for a night, one per line; when this last
+    # started them.
     stopped="${skips}/frigate-stopped"
     started="${skips}/frigate-started"
     # Started only once the record of the stop can go with it: a failed
     # start (the pool not imported, say) is tried again each minute.
     start() {
-      echo "<4>$1: starting the cameras" >&2
-      ${systemctl} start frigate.service || exit 1
+      echo "<4>$1: starting the cameras, Syncthing and Immich" >&2
+      # A record from before it listed its units stopped only Frigate.
+      if [ ! -s "$stopped" ]; then
+        echo frigate.service >"$stopped" || exit 1
+      fi
+      for unit in $reversed; do
+        if ${pkgs.gnugrep}/bin/grep -qxF "$unit" "$stopped"; then
+          ${systemctl} start "$unit" || exit 1
+        fi
+      done
       # Without this record the next check could stop them again at once.
       ${pkgs.coreutils}/bin/touch "$started" || exit 1
       ${pkgs.coreutils}/bin/rm -f "$stopped"
@@ -137,15 +156,15 @@
     if [ "$ago" -lt $(( 20 * 3600 )) ]; then
       exit 0
     fi
-    # Running, starting, or waiting to restart after a crash: anything but
-    # stopped before the night.
-    state=$(${systemctl} show -p ActiveState --value frigate.service)
-    if [ "$state" != inactive ] && [ "$state" != failed ]; then
-      # Never stopped without the record that starts them again.
-      ${pkgs.coreutils}/bin/touch "$stopped" || exit 1
-      echo "<4>a benchmark night is running on crux: stopping the cameras" >&2
-      ${systemctl} stop frigate.service
-    fi
+    # Each one running, starting, or waiting to restart after a crash:
+    # anything but stopped before the night.  Never stopped without the
+    # record that starts it again.
+    for unit in $units; do
+      stoppedState "$unit" && continue
+      echo "$unit" >>"$stopped" || exit 1
+      echo "<4>a benchmark night is running on crux: stopping $unit" >&2
+      ${systemctl} stop "$unit"
+    done
   '';
   # A skip, and anything odd about one, is logged at warning (journald reads
   # the "<4>" prefix).  $1 is the unit.
