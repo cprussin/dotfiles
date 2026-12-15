@@ -51,12 +51,12 @@
 # reboot mid-night, which ends that night anyway, starts them for 20 hours.
 # One started during a night (by hand, or by a deploy) after this stopped it
 # runs for the rest of it; one that was stopped before the night and started
-# during it is stopped again.  The benchmark refuses to measure while one
-# runs.  While a night's beat is fresh and Frigate is stopped, the check
-# also keeps a flag up that lets gpu-usage.nix write the night view, the GPU
-# readings the sandboxed measuring job reads.  The check itself, a shell and
-# a few systemctl calls each minute, is the same on every desktop's
-# measurements.
+# during it is stopped again.  The benchmark refuses to measure while
+# Frigate runs.  While a night's beat is fresh and Frigate is stopped, the
+# check also keeps a flag up that lets gpu-usage.nix write the night view,
+# the GPU readings the sandboxed measuring job reads.  The check itself, a
+# shell and a few systemctl calls each minute, is the same on every
+# desktop's measurements.
 {
   config,
   lib,
@@ -120,6 +120,7 @@
     # came: rewriting it keeps that time, so the 24-hour end holds.
     stopped="${skips}/frigate-stopped"
     started="${skips}/frigate-started"
+    ending="${skips}/frigate-ending"
     # Replaces the record with stdin, keeping its mtime if it has one.
     record() {
       if [ -e "$stopped" ]; then
@@ -136,10 +137,9 @@
     # that keeps failing holds none of the others off.  The record of the
     # stop goes only once all of them started.
     start() {
-      # A record from before it listed its units stopped only Frigate.
-      if [ ! -s "$stopped" ]; then
-        echo frigate.service | record
-      fi
+      # Once begun, the night is over for the record: until all of them
+      # started, no check falls through to stop any again.
+      ${pkgs.coreutils}/bin/touch "$ending" || exit 1
       left=""
       for unit in $reversed; do
         ${pkgs.gnugrep}/bin/grep -qxF "$unit" "$stopped" || continue
@@ -157,17 +157,21 @@
       done
       if [ -n "$left" ]; then
         # shellcheck disable=SC2086
-        printf '%s\n' $left | record
+        printf '%s\n' $left | record || exit 1
         exit 1
       fi
       # Without this record the next check could stop them again at once.
       ${pkgs.coreutils}/bin/touch "$started" || exit 1
-      ${pkgs.coreutils}/bin/rm -f "$stopped"
+      ${pkgs.coreutils}/bin/rm -f "$stopped" "$ending"
       exit 0
     }
+    # A record from before it listed its units stopped only Frigate.
+    if [ -e "$stopped" ] && [ ! -s "$stopped" ]; then
+      echo frigate.service | record || exit 1
+    fi
     if [ -e "$stopped" ]; then
       held=$(since "$stopped")
-      if ! fresh; then
+      if ! fresh || [ -e "$ending" ]; then
         start "the benchmark night is over"
       elif [ "$held" -lt 0 ] || [ "$held" -gt $(( 24 * 3600 - 300 )) ]; then
         start "the cameras have been off for 24 hours for a benchmark night"
@@ -175,6 +179,8 @@
       # A night under way, which already passed the 20-hour test: on to
       # stop any unit not yet recorded that runs again.
     else
+      # A start that ended with no record left has nothing to end.
+      ${pkgs.coreutils}/bin/rm -f "$ending"
       fresh || exit 0
       # Not within 20 hours of the last start, or of a boot, which clears
       # the record (a clock stepped back counts as recent).
@@ -197,7 +203,7 @@
       if [ -e "$stopped" ] && ${pkgs.gnugrep}/bin/grep -qxF "$unit" "$stopped"; then
         continue
       fi
-      { [ ! -e "$stopped" ] || ${pkgs.coreutils}/bin/cat "$stopped"; echo "$unit"; } | record
+      { [ ! -e "$stopped" ] || ${pkgs.coreutils}/bin/cat "$stopped"; echo "$unit"; } | record || exit 1
       echo "<4>a benchmark night is running on crux: stopping $unit" >&2
       ${systemctl} stop "$unit"
     done
