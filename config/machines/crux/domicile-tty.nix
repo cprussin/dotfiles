@@ -290,9 +290,9 @@ in {
   # rather than a policy, and a boot-time default belongs in the file that
   # decides the policy rather than in the one that provides the lever.
   #
-  # The failure that matters is silent: crux reboots (powerpanel.nix exists for
-  # a reason), the hide is gone, and the next run tests against the blind card
-  # and reports whatever a blind card reports.  `drm-acl status` is the check,
+  # The failure that matters is silent: crux reboots, the hide is gone, and
+  # the next run tests against the blind card and reports whatever a blind
+  # card reports.  `drm-acl status` is the check,
   # and a run that cares should make it rather than assume.
   #
   # logind can undo it inside a boot, too.  systemd tags `SUBSYSTEM=="drm",

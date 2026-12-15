@@ -131,7 +131,6 @@ jobs:
           - dircolors-solarized
           - emojione-png
           - pass
-          - powerpanel
           - sudo
     steps:
       - uses: actions/checkout@v7

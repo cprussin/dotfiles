@@ -21,7 +21,6 @@
     ./matrix.nix
     ./nvr.nix
     ./photos.nix
-    ./powerpanel.nix
     ./private.nix
     ./static-ids.nix
     ./syncthing.nix

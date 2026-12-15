@@ -389,8 +389,6 @@ in
         check "the certificate for $host" check_cert "$host"
     done
 
-    # TODO check powerpanel?
-
     echo
     if [ ''${#FAILURES[@]} -eq 0 ]; then
         printf "%s%sAll %d checks passed!%s ✅\n" "$bold" "$green" "$TOTAL" "$reset"
