@@ -54,7 +54,11 @@ in {
       RuntimeDirectoryMode = "0750";
       # The night view's, made by tmpfiles below, not a RuntimeDirectory:
       # those are all made with one mode and group.
-      ReadWritePaths = [nightDir];
+      # `-`: a missing one mustn't stop the file every runner reads.
+      ReadWritePaths = ["-${nightDir}"];
+      # A view left by a stopped service, totals and all, goes with it.
+      ExecStartPre = "${pkgs.coreutils}/bin/rm -f ${nightDir}/units.json";
+      ExecStopPost = "${pkgs.coreutils}/bin/rm -f ${nightDir}/units.json";
 
       # /dev/nvidia* are 0666; nvidia-smi opens nothing else.
       PrivateDevices = false;
