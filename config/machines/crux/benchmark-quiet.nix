@@ -35,28 +35,28 @@
 # once in a while, and a night without the recorder is a night without its
 # load on the card and CPU), and so do Syncthing and Immich (the person's
 # choice, 2026-12-15: their scans and jobs burst over the night's
-# windows).  A root timer checks the beat every minute: while it is fresh
-# it stops each of them that is running, and once the beat goes stale it
-# starts again those it stopped; one already stopped before the night
-# stays stopped.  (One stopped by hand during a night is started at its end
-# all the same.)  Below, "the cameras" stand for all of them, except where
-# Frigate is named: the night flag below keys on Frigate alone.  The beat
-# can be written by any job on the person's runners, which take only main's
-# own (domicile-ci.nix), so the cameras are guarded against one that keeps
-# it fresh: a stop ends after 24 hours however fresh the beat is (a night
-# ends within 23), and no new stop comes within 20 hours of the last start,
-# so two nights a day can't both stop them (a second night then waits for
-# the cameras and fails, unless the person stops Frigate by hand).  The
-# records are on tmpfs, so a boot counts as a start (by the uptime): a
-# reboot mid-night, which ends that night anyway, starts them for 20 hours.
-# One started during a night (by hand, or by a deploy) after this stopped it
-# runs for the rest of it; one that was stopped before the night and started
-# during it is stopped again.  The benchmark refuses to measure while
-# Frigate runs.  While a night's beat is fresh and Frigate is stopped, the
-# check also keeps a flag up that lets gpu-usage.nix write the night view,
-# the GPU readings the sandboxed measuring job reads.  The check itself, a
-# shell and a few systemctl calls each minute, is the same on every
-# desktop's measurements.
+# windows).  A root timer checks the beat every minute: while it is fresh it
+# stops each of them that is running, and once the beat goes stale it starts
+# again those in its record of what it stopped; one stopped before the night
+# stays stopped after it.  (One in that record that was stopped by hand
+# during the night is started at its end all the same.)  Below, "the
+# cameras" stand for all of them, except where Frigate is named: the night
+# flag below keys on Frigate alone.  The beat can be written by any job on
+# the person's runners, which take only main's own (domicile-ci.nix), so the
+# cameras are guarded against one that keeps it fresh: a stop ends after 24
+# hours however fresh the beat is (a night ends within 23), and no new stop
+# comes within 20 hours of the last start, so two nights a day can't both
+# stop them (a second night then waits for the cameras and fails, unless the
+# person stops Frigate by hand).  The records are on tmpfs, so a boot counts
+# as a start (by the uptime): a reboot mid-night, which ends that night
+# anyway, starts them for 20 hours.  One started during a night (by hand, or
+# by a deploy) after this stopped it runs for the rest of it; one that was
+# stopped before the night and started during it is stopped again.  The
+# benchmark refuses to measure while Frigate runs.  While a night's beat is
+# fresh and Frigate is stopped, the check also keeps a flag up that lets
+# gpu-usage.nix write the night view, the GPU readings the sandboxed
+# measuring job reads.  The check itself, a shell and a few systemctl calls
+# each minute, is the same on every desktop's measurements.
 {
   config,
   lib,
@@ -94,7 +94,6 @@
   cameras = pkgs.writeShellScript "benchmark-cameras.sh" ''
     ${fresh}
     units="${lib.concatStringsSep " " paused}"
-    reversed="${lib.concatStringsSep " " (lib.reverseList paused)}"
     stoppedState() {
       state=$(${systemctl} show -p ActiveState --value "$1")
       [ "$state" = inactive ] || [ "$state" = failed ]
@@ -122,15 +121,18 @@
     started="${skips}/frigate-started"
     ending="${skips}/frigate-ending"
     # Replaces the record with stdin, keeping its mtime if it has one.
+    # Written aside and moved in whole: a failed write (a full tmpfs) never
+    # leaves an empty record, which would read as an old one meaning Frigate.
     record() {
+      kept=""
       if [ -e "$stopped" ]; then
         kept=$(${pkgs.coreutils}/bin/stat -c %Y "$stopped") || exit 1
-        ${pkgs.coreutils}/bin/cat >"$stopped.new" || exit 1
-        ${pkgs.coreutils}/bin/touch -d "@$kept" "$stopped.new" || exit 1
-        ${pkgs.coreutils}/bin/mv "$stopped.new" "$stopped" || exit 1
-      else
-        ${pkgs.coreutils}/bin/cat >"$stopped" || exit 1
       fi
+      ${pkgs.coreutils}/bin/cat >"$stopped.new" || exit 1
+      if [ -n "$kept" ]; then
+        ${pkgs.coreutils}/bin/touch -d "@$kept" "$stopped.new" || exit 1
+      fi
+      ${pkgs.coreutils}/bin/mv "$stopped.new" "$stopped" || exit 1
     }
     # Each listed unit is started; the record keeps only those that failed
     # to (the pool not imported, say), tried again each minute, so one
@@ -140,15 +142,17 @@
       # Once begun, the night is over for the record: until all of them
       # started, no check falls through to stop any again.
       ${pkgs.coreutils}/bin/touch "$ending" || exit 1
+      # The record's own units, in the reverse of the order they stopped.
+      list=$(${pkgs.coreutils}/bin/tac "$stopped") || exit 1
       left=""
-      for unit in $reversed; do
-        ${pkgs.gnugrep}/bin/grep -qxF "$unit" "$stopped" || continue
+      for unit in $list; do
         if ${systemctl} start "$unit"; then
           echo "<4>$1: started $unit" >&2
           # Stopping Syncthing stopped the job that applies its settings,
           # which starting Syncthing doesn't bring back.
           if [ "$unit" = syncthing.service ]; then
-            ${systemctl} start syncthing-init.service || true
+            # Queued, not waited for: it can take long, and Frigate is next.
+            ${systemctl} start --no-block syncthing-init.service || true
           fi
         else
           echo "<4>$1: $unit failed to start, trying again next minute" >&2
@@ -171,7 +175,9 @@
     fi
     if [ -e "$stopped" ]; then
       held=$(since "$stopped")
-      if ! fresh || [ -e "$ending" ]; then
+      if [ -e "$ending" ]; then
+        start "starting again what a benchmark night stopped"
+      elif ! fresh; then
         start "the benchmark night is over"
       elif [ "$held" -lt 0 ] || [ "$held" -gt $(( 24 * 3600 - 300 )) ]; then
         start "the cameras have been off for 24 hours for a benchmark night"
@@ -203,9 +209,15 @@
       if [ -e "$stopped" ] && ${pkgs.gnugrep}/bin/grep -qxF "$unit" "$stopped"; then
         continue
       fi
-      { [ ! -e "$stopped" ] || ${pkgs.coreutils}/bin/cat "$stopped"; echo "$unit"; } | record || exit 1
+      list=""
+      if [ -e "$stopped" ]; then
+        list=$(${pkgs.coreutils}/bin/cat "$stopped") || exit 1
+      fi
+      { [ -z "$list" ] || printf '%s\n' "$list"; echo "$unit"; } | record || exit 1
       echo "<4>a benchmark night is running on crux: stopping $unit" >&2
-      ${systemctl} stop "$unit"
+      # A stop that fails leaves it recorded and running: it runs on for
+      # the night, like one started by hand, and starts nothing at its end.
+      ${systemctl} stop "$unit" || echo "<4>stopping $unit failed" >&2
     done
   '';
   # A skip, and anything odd about one, is logged at warning (journald reads
