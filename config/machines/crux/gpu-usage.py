@@ -9,7 +9,15 @@ and keeps running totals for the CI runners' units in one file, readable
 only by the person whose runners run the benchmarks (gpu-usage.nix): never
 by the sandboxed pull-request runners, since `others` follows Frigate's work,
 and so what the cameras see. A job reads the file twice and divides: its own
-share over that time. Only the runners' units are written by name.
+share over that time.
+
+A second copy, the night view, is written beside it only while a
+benchmark night is on with the cameras stopped: root's camera check
+(benchmark-quiet.nix) keeps a flag for that, and Frigate's own cgroup is
+looked for at every sample besides, so the view goes the moment the
+cameras start. The night view's directory is readable by the CI group, so
+the sandboxed runner that measures a night (cprussin/domicile's
+benchmarks.yml) can read it, but only when `others` holds no camera's work. Only the runners' units are written by name.
 Everything else on the card (other services such as Frigate's decoders,
 anyone's session, a process whose cgroup couldn't be read) is one unnamed
 total, `others`, so a benchmark can show what shared the card with it.
@@ -143,7 +151,31 @@ def write(path, state):
     os.replace(f"{path}.new", path)
 
 
-def main(nvidia_smi, path):
+# Frigate's service, whose cgroup exists while any of it runs.
+FRIGATE = "/sys/fs/cgroup/system.slice/frigate.service"
+
+
+def night_open(flag, frigate=FRIGATE):
+    """Whether the night view may be written: root's flag that a night has
+    the cameras stopped is there, and nothing of Frigate runs."""
+    return os.path.isfile(flag) and not os.path.lexists(frigate)
+
+
+def write_night(night, flag, state, frigate=FRIGATE):
+    """The night view, or none: never a stale one left behind."""
+    if night_open(flag, frigate):
+        write(night, state)
+        # Checked again once written: Frigate starting between the check
+        # and the write takes the copy away at once, not a sample later.
+        if night_open(flag, frigate):
+            return
+    try:
+        os.remove(night)
+    except FileNotFoundError:
+        pass
+
+
+def main(nvidia_smi, path, night=None, flag=None):
     state = {"epoch": time.time(), "samples": 0, "units": {}, "others": new_others()}
     while True:
         # pmon samples over about a second itself, so this is the pace.
@@ -157,6 +189,13 @@ def main(nvidia_smi, path):
         if pmon.returncode == 0:
             sample(state, parse(pmon.stdout), read_cgroup)
             write(path, state)
+            if night is not None:
+                # The night view is for one job: its trouble mustn't stop
+                # the file every runner reads.
+                try:
+                    write_night(night, flag, state)
+                except OSError as error:
+                    print(f"night view: {error}", file=sys.stderr, flush=True)
         else:
             # Not a sample: the totals would claim a second nobody measured.
             print(f"nvidia-smi pmon failed ({pmon.returncode}): {pmon.stderr.strip()}", file=sys.stderr, flush=True)
@@ -165,4 +204,4 @@ def main(nvidia_smi, path):
 
 
 if __name__ == "__main__":
-    main(sys.argv[1], sys.argv[2])
+    main(*sys.argv[1:])

@@ -91,6 +91,35 @@ gpu_usage.sample(state, gpu_usage.parse(PMON), read)
 check("gone", state["units"]["github-runner-domicile.service"], {"smPercentSum": 74, "sm": 0, "fbMib": 0, "smSamples": 2})
 check("gone counts as someone else's", state["others"], {"smPercentSum": 49, "sm": 41, "fbMib": 774, "videoPercentSum": 60, "video": 20, "sessionsSmPercentSum": 0})
 
+# The night view: written only while root's flag is up and Frigate's cgroup
+# is gone, and removed otherwise, never left stale.
+import json
+import os
+import tempfile
+
+with tempfile.TemporaryDirectory() as tmp:
+    flag = os.path.join(tmp, "cameras-off")
+    frigate = os.path.join(tmp, "frigate.service")
+    night = os.path.join(tmp, "units.json")
+    gpu_usage.write_night(night, flag, {"samples": 1}, frigate)
+    check("no flag, no view", os.path.exists(night), False)
+    open(flag, "w").close()
+    gpu_usage.write_night(night, flag, {"samples": 2}, frigate)
+    with open(night) as file:
+        check("the view while a night has the cameras off", json.load(file)["samples"], 2)
+    check("readable by the directory's group", oct(os.stat(night).st_mode & 0o777), "0o644")
+    os.mkdir(frigate)
+    gpu_usage.write_night(night, flag, {"samples": 3}, frigate)
+    check("gone once Frigate runs", os.path.exists(night), False)
+    os.rmdir(frigate)
+    gpu_usage.write_night(night, flag, {"samples": 4}, frigate)
+    os.remove(flag)
+    gpu_usage.write_night(night, flag, {"samples": 5}, frigate)
+    check("gone once the flag goes", os.path.exists(night), False)
+    os.mkdir(flag)
+    gpu_usage.write_night(night, flag, {"samples": 6}, frigate)
+    check("a directory isn't the flag", os.path.exists(night), False)
+
 for failure in failures:
     print(f"FAIL {failure}")
 print(f"{'FAILED' if failures else 'ok'}: gpu-usage")
