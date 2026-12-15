@@ -1,6 +1,8 @@
-# Keeps crux's own timed jobs off a domicile benchmark night.  The night
-# touches `benchmark-night` in its lock notes under /build/locks every minute
-# (cprussin/domicile: .github/workflows/benchmarks.yml); while that is fresh,
+# Keeps crux's own timed jobs off a domicile benchmark night.  The night's
+# trusted `hold crux` job touches `benchmark-night` in the person's lock
+# notes under /build/locks every minute while the night's measuring job (on
+# a sandboxed runner) runs (cprussin/domicile:
+# .github/workflows/benchmarks.yml); while that is fresh,
 # these units skip their run (ExecCondition: skipped, not failed) and run at
 # their next time after the night.  A backup, a scrub or a tree sync beside
 # the night would land in some desktops' measurements and not others', and
@@ -35,7 +37,8 @@
 # while it is fresh it stops Frigate, unless Frigate was already stopped
 # before the night, and once the beat goes stale it starts Frigate again.
 # (Frigate stopped by hand during a night is started at its end all the
-# same.)  The beat is written by any job on the person's runners, so the
+# same.)  The beat can be written by any job on the person's runners, which
+# take only main's own (domicile-ci.nix), so the
 # cameras are guarded against one that keeps it fresh: a stop ends after 24
 # hours however fresh the beat is (a night ends within 23), and no new stop
 # comes within 20 hours of the last start, so two nights a day can't both
@@ -45,8 +48,11 @@
 # ends that night anyway, starts Frigate for 20 hours.  Frigate started
 # during a night (by hand, or by a deploy) after this stopped it runs for
 # the rest of it; one that was stopped before the night and started during
-# it is stopped again.  The benchmark refuses to measure while it runs.  The check
-# itself, a shell and a systemctl call each minute, is the same on every
+# it is stopped again.  The benchmark refuses to measure while it runs.
+# While a night's beat is fresh and Frigate is stopped, the check also
+# keeps a flag up that lets gpu-usage.nix write the night view, the GPU
+# readings the sandboxed measuring job reads.  The check
+# itself, a shell and two systemctl calls each minute, is the same on every
 # desktop's measurements.
 {
   config,
@@ -74,9 +80,25 @@
     }
   '';
   systemctl = "${config.systemd.package}/bin/systemctl";
+  # Raised while a night's beat is fresh and Frigate is stopped (by this or
+  # before the night), dropped otherwise: gpu-usage.nix writes its night
+  # view, which the sandboxed runner measuring the night reads, only while
+  # it is up, since outside a night that view would follow the cameras.
+  # Root's alone, on tmpfs: a boot drops it.
+  nightFlag = "/run/benchmark-night/cameras-off";
   cameras = pkgs.writeShellScript "benchmark-cameras.sh" ''
     ${fresh}
     now=$(${pkgs.coreutils}/bin/date +%s)
+    # However this check ends, after what it did to Frigate.
+    flag() {
+      frigate=$(${systemctl} show -p ActiveState --value frigate.service)
+      if fresh && { [ "$frigate" = inactive ] || [ "$frigate" = failed ]; }; then
+        ${pkgs.coreutils}/bin/touch ${nightFlag}
+      else
+        ${pkgs.coreutils}/bin/rm -f ${nightFlag}
+      fi
+    }
+    trap flag EXIT
     # Seconds since a record's mtime; a huge number if it can't be read.
     since() {
       mtime=$(${pkgs.coreutils}/bin/stat -c %Y "$1" 2>/dev/null) || mtime=0

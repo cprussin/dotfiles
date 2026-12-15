@@ -1,15 +1,25 @@
 # The CI runners' share of the NVIDIA card in /run/gpu-usage/units.json, for
 # jobs that can't see it themselves: their PID namespace (domicile-ci.nix,
-# PrivatePIDs) hides every process from `nvidia-smi pmon`.  domicile's crux
-# benchmarks read their runner unit's share from it.  See gpu-usage.py.
+# PrivatePIDs) hides every process from `nvidia-smi pmon`.  See gpu-usage.py.
+#
+# The benchmark's measuring job runs on a sandboxed runner, so it reads the
+# night view instead: a file of the same shape with totals of its own, in
+# /run/gpu-usage-night, which the CI
+# group may read, written only while a benchmark night has the cameras
+# stopped (benchmark-quiet.nix raises the flag).
 {
   config,
   pkgs,
   ...
-}: {
-  # Who may read the file: the person, whose runners run the benchmarks.
-  # Not the sandboxed pull-request runners: its `others` total follows
-  # Frigate's decoders and detector, and so what the cameras see.
+}: let
+  nightDir = "/run/gpu-usage-night";
+  # Root's, raised by benchmark-quiet.nix's camera check.
+  nightFlag = "/run/benchmark-night/cameras-off";
+in {
+  # Who may read the file: the person.  Not the sandboxed runners, which
+  # run every pull request's code: its `others` total follows Frigate's
+  # decoders and detector, and so what the cameras see.  They get the night
+  # view only, in which the cameras are off.
   # A static user, not DynamicUser: systemd hands a dynamic user's runtime
   # directory back to the dynamic group as each command starts, so no group
   # of readers could keep it.
@@ -30,7 +40,7 @@
     description = "Each unit's share of the NVIDIA card, for CI jobs";
     wantedBy = ["multi-user.target"];
     serviceConfig = {
-      ExecStart = "${pkgs.python3}/bin/python3 -I ${./gpu-usage.py} ${config.hardware.nvidia.package.bin}/bin/nvidia-smi /run/gpu-usage/units.json";
+      ExecStart = "${pkgs.python3}/bin/python3 -I ${./gpu-usage.py} ${config.hardware.nvidia.package.bin}/bin/nvidia-smi /run/gpu-usage/units.json ${nightDir}/units.json ${nightFlag}";
       Restart = "always";
       RestartSec = "5s";
 
@@ -42,6 +52,13 @@
       # two readings straddle a restart sees the epoch change.
       RuntimeDirectory = "gpu-usage";
       RuntimeDirectoryMode = "0750";
+      # The night view's, made by tmpfiles below, not a RuntimeDirectory:
+      # those are all made with one mode and group.
+      # `-`: a missing one mustn't stop the file every runner reads.
+      ReadWritePaths = ["-${nightDir}"];
+      # A view left by a stopped service, totals and all, goes with it.
+      ExecStartPre = "${pkgs.coreutils}/bin/rm -f ${nightDir}/units.json";
+      ExecStopPost = "${pkgs.coreutils}/bin/rm -f ${nightDir}/units.json";
 
       # /dev/nvidia* are 0666; nvidia-smi opens nothing else.
       PrivateDevices = false;
@@ -77,4 +94,12 @@
       SystemCallErrorNumber = "EPERM";
     };
   };
+
+  systemd.tmpfiles.rules = [
+    # The CI group's (domicile-ci.nix), which holds the sandboxed runners:
+    # only the directory keeps the rest out, as the file is 0644.
+    "d ${nightDir} 0750 gpu-usage domicile-ci -"
+    # Root's alone: only the camera check says the cameras are off.
+    "d /run/benchmark-night 0755 root root -"
+  ];
 }
