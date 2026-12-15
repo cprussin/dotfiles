@@ -6,6 +6,26 @@
   passwords = pkgs.callPackage ../../../lib/passwords.nix {};
   network = pkgs.callPackage ../../../lib/network.nix {};
 in {
+  # nixos-26.11 moved OpenEXR to 3.5.4, whose Python bindings pin newer
+  # `build` and `scikit-build-core` than nixpkgs has, which breaks immich's
+  # machine learning (via pillow-jxl-plugin).  Same fix as nixpkgs master;
+  # drop once it's backported to 26.11.
+  nixpkgs.overlays = [
+    (_: prev: {
+      pythonPackagesExtensions =
+        prev.pythonPackagesExtensions
+        ++ [
+          (_: pyPrev: {
+            openexr = pyPrev.openexr.overridePythonAttrs {
+              postPatch = ''
+                sed -i 's/==[^"]*"/"/g' pyproject.toml
+              '';
+            };
+          })
+        ];
+    })
+  ];
+
   deployment.keys = {
     immich-secrets = {
       inherit (config.services.immich) user group;
