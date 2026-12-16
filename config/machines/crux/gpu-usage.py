@@ -210,6 +210,10 @@ def main(nvidia_smi, path, night=None, flag=None):
             )
         except subprocess.TimeoutExpired:
             print("nvidia-smi pmon hung for 10 s", file=sys.stderr, flush=True)
+            failures += 1
+            if failures >= FAILURES_BEFORE_EXIT:
+                print(f"nvidia-smi pmon failed {failures} times in a row: exiting for a fresh start", file=sys.stderr, flush=True)
+                sys.exit(1)
             continue
         if pmon.returncode == 0:
             failures = 0
