@@ -191,9 +191,16 @@ def step_night(night, flag, night_state, rows, opened_before, read=None, frigate
     return None
 
 
+# A run of failed pmon calls this long ends the service, so systemd starts it
+# again: one started before the driver made /dev/nvidia* (a boot) keeps its
+# device sandbox shut to them, and only a new start opens it.
+FAILURES_BEFORE_EXIT = 30
+
+
 def main(nvidia_smi, path, night=None, flag=None):
     state = {"epoch": time.time(), "samples": 0, "units": {}, "others": new_others()}
     night_state = None
+    failures = 0
     while True:
         opened_before = night is not None and night_open(flag)
         # pmon samples over about a second itself, so this is the pace.
@@ -203,8 +210,13 @@ def main(nvidia_smi, path, night=None, flag=None):
             )
         except subprocess.TimeoutExpired:
             print("nvidia-smi pmon hung for 10 s", file=sys.stderr, flush=True)
+            failures += 1
+            if failures >= FAILURES_BEFORE_EXIT:
+                print(f"nvidia-smi pmon failed {failures} times in a row: exiting for a fresh start", file=sys.stderr, flush=True)
+                sys.exit(1)
             continue
         if pmon.returncode == 0:
+            failures = 0
             rows = parse(pmon.stdout)
             sample(state, rows, read_cgroup)
             write(path, state)
@@ -223,6 +235,10 @@ def main(nvidia_smi, path, night=None, flag=None):
         else:
             # Not a sample: the totals would claim a second nobody measured.
             print(f"nvidia-smi pmon failed ({pmon.returncode}): {pmon.stderr.strip()}", file=sys.stderr, flush=True)
+            failures += 1
+            if failures >= FAILURES_BEFORE_EXIT:
+                print(f"nvidia-smi pmon failed {failures} times in a row: exiting for a fresh start", file=sys.stderr, flush=True)
+                sys.exit(1)
             time.sleep(1)
         time.sleep(0.2)
 

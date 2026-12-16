@@ -137,6 +137,26 @@ with tempfile.TemporaryDirectory() as tmp:
     view = step(None, True)
     check("a directory isn't the flag", (view, os.path.exists(night)), (None, False))
 
+# A pmon that keeps failing ends the service (for systemd's fresh start),
+# after FAILURES_BEFORE_EXIT tries, and writes nothing. Sleeps are skipped.
+with tempfile.TemporaryDirectory() as tmp:
+    failing = os.path.join(tmp, "nvidia-smi")
+    with open(failing, "w") as f:
+        f.write("#!/bin/sh\nexit 255\n")
+    os.chmod(failing, 0o755)
+    calls = []
+    real_sleep = gpu_usage.time.sleep
+    gpu_usage.time.sleep = lambda seconds: calls.append(seconds)
+    try:
+        gpu_usage.main(failing, os.path.join(tmp, "units.json"))
+        check("a failing pmon exits", "returned", "exited")
+    except SystemExit as exit:
+        check("a failing pmon exits 1", exit.code, 1)
+    finally:
+        gpu_usage.time.sleep = real_sleep
+    check("after that many tries", calls.count(1), gpu_usage.FAILURES_BEFORE_EXIT - 1)
+    check("having written nothing", os.path.exists(os.path.join(tmp, "units.json")), False)
+
 for failure in failures:
     print(f"FAIL {failure}")
 print(f"{'FAILED' if failures else 'ok'}: gpu-usage")
