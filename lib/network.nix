@@ -51,31 +51,25 @@ in {
     crux = "fc42::1";
     lyra = "fc42::1:0:0";
     pegasus = "fc42::1:0:1";
-    andromeda = "fc42::1:0:f001";
+    pegasus-2 = "fc42::1:0:2";
     steam-deck = "fc42::1:1:0";
     printotron = "fc42::1:1:1";
-    work-mac = "fc42::1:1:2";
     "5428-la-forest-drive-ipad" = "fc42::1:1:2";
     shauna-computer = "fc42::2:0:0";
-    shauna-phone = "fc42::2:0:1";
-    shauna-computer-2 = "fc42::2:0:2";
-    reece-computer = "fc42::3:0:0";
-    mom-vm = "fc42::3:0:1";
+    shauna-computer-2 = "fc42::2:0:1";
+    shauna-phone = "fc42::2:0:2";
   };
 
   wireguard4 = mkNetwork "10.43.0.0/16" {
     crux = "10.43.0.1";
     lyra = "10.43.1.0";
     pegasus = "10.43.1.1";
-    andromeda = "10.43.1.100";
+    pegasus-2 = "10.43.1.2";
     steam-deck = "10.43.2.0";
     printotron = "10.43.2.1";
-    work-mac = "10.43.2.2";
     "5428-la-forest-drive-ipad" = "10.43.2.2";
     shauna-computer = "10.43.3.0";
-    shauna-phone = "10.43.3.1";
-    shauna-computer-2 = "10.43.3.2";
-    reece-computer = "10.43.4.0";
-    mom-vm = "10.43.4.1";
+    shauna-computer-2 = "10.43.3.1";
+    shauna-phone = "10.43.3.2";
   };
 }

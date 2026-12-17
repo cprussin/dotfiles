@@ -13,6 +13,7 @@
     lyra = "LFXISO5-EXAHN36-VIQRVBB-JTX5MZO-CQG22QS-VIKCZ54-Z5LMM3N-Z3HKBQB";
     crux = "I4ZIHKH-5UQLYN3-I6TGPKJ-IXVKJYK-NTO6RQG-QPIFI4Y-NMC3IHO-4OPHDAM";
     pegasus = "2JXRBGP-OHUREJQ-YFNLX4T-7XW52VO-3N3IKBF-G3QZJ2C-4FBCGDW-BVMHFQD";
+    pegasus-2 = "Q6ZLJIQ-D6ZYENX-ROOROKZ-6ZIVAZT-JY325I3-FJQJWYM-WAET52Q-2LSYNAG";
   };
 
   otherMachineNames = lib.remove config.networking.hostName (
@@ -62,7 +63,7 @@ in {
       configDir = "/home/cprussin/.config/syncthing";
       dataDir = "/home/cprussin/.cache/syncthing";
       settings = {
-        devices = lib.genAttrs (otherMachineNames ++ ["pegasus"]) (machine: {
+        devices = lib.genAttrs (otherMachineNames ++ ["pegasus" "pegasus-2"]) (machine: {
           id = syncthingMachineIds."${machine}";
           addresses = ["tcp://${machine}.internal.prussin.net:22000"];
         });
@@ -77,7 +78,7 @@ in {
           };
           Notes = {
             path = "${config.primary-user.home}/Notes";
-            devices = ["crux" "lyra" "pegasus"];
+            devices = ["crux" "lyra" "pegasus" "pegasus-2"];
           };
           Projects = {
             path = "${config.primary-user.home}/Projects";
@@ -85,27 +86,27 @@ in {
           };
           Scratch = {
             path = "${config.primary-user.home}/Scratch";
-            devices = ["crux" "lyra" "pegasus"];
+            devices = ["crux" "lyra" "pegasus" "pegasus-2"];
           };
           Passwords = {
             path = "${config.primary-user.home}/.password-store";
-            devices = ["crux" "lyra" "pegasus"];
+            devices = ["crux" "lyra" "pegasus" "pegasus-2"];
           };
           DCIM = {
             path = "${config.primary-user.home}/Phone/DCIM";
-            devices = ["crux" "pegasus"];
+            devices = ["crux" "pegasus" "pegasus-2"];
           };
           Pictures = {
             path = "${config.primary-user.home}/Phone/Pictures";
-            devices = ["crux" "pegasus"];
+            devices = ["crux" "pegasus" "pegasus-2"];
           };
           WhatsApp_Media = {
             path = "${config.primary-user.home}/Phone/WhatsApp Media";
-            devices = ["crux" "pegasus"];
+            devices = ["crux" "pegasus" "pegasus-2"];
           };
           SMS_Backup = {
             path = "${config.primary-user.home}/Phone/SMS";
-            devices = ["crux" "pegasus"];
+            devices = ["crux" "pegasus" "pegasus-2"];
           };
           Game_Boy_Saves = {
             path = "${config.primary-user.home}/Game Saves/Game Boy";

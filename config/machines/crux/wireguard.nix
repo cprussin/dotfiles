@@ -12,16 +12,13 @@
   peer-public-keys = {
     lyra = "YBmJgSv7PlVWIWf6jzH6UG1SH6Pobe8q2cJQU/65xis=";
     pegasus = "H/hoEAN8RieoOSuxPG3y35fPdhxjLS+iNJcD2CoGS1g=";
-    andromeda = "8LO9GBh9oQMnx2MCBjButhXy7ikim7ziqnBPzEUNJxY=";
+    pegasus-2 = "y5XwDhpQyDPaYJBT4XdSRBCYDeQh2GnK4BSTM841Hi8=";
     steam-deck = "AVscY2MnbeE7H3QkBWmJFhFJ6tMQR/77259nNZoaFwM=";
     printotron = "9T+j7wSMDyCliZ3Li4VCo+3VAY3S30OTQI3lhWnMiBA=";
-    work-mac = "k1lWvUbgaCI545uDORVjcb5Y5HA55rQl/TtoqlsFvVg=";
     "5428-la-forest-drive-ipad" = "RxZKotpDLh5Rob0JK42hS/z+LDNnvWW+W5iGeZukxy4=";
     shauna-computer = "ybmQa6OWaSYBd/us+a4WHZDiAzUfTPyTtmamff3J42s=";
     shauna-computer-2 = "aEPj3y9Z0XRk4NSQ8WY2tSVJoiCkxFcmV86Zr7L3bGo=";
     shauna-phone = "tifJWMO8/P4B5QDNpieB/CvLtCyvtuoXi5GnAQYywRU=";
-    reece-computer = "BXzJ+WBs4QITPbliB84U7qkQsxVM6PaCJAyXy2pb0jA=";
-    mom-vm = "ZycHSW5YU/++Csw73iLbZHo75QM4y38Q3kT3xADsFA0=";
   };
 
   psk-keyfile = peer: "${peer}-preshared-key";
