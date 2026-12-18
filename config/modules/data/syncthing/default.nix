@@ -70,11 +70,11 @@ in {
         folders = foldersForCurrentDevice {
           Music = {
             path = "/srv/Library/Media Library/Music";
-            devices = ["crux" "pegasus"];
+            devices = ["crux" "pegasus" "pegasus-2"];
           };
           ROMs = {
             path = "/srv/Library/ROMs";
-            devices = ["crux" "pegasus"];
+            devices = ["crux" "pegasus" "pegasus-2"];
           };
           Notes = {
             path = "${config.primary-user.home}/Notes";
