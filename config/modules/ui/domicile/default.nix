@@ -163,8 +163,9 @@
 
   # The Electron apps run on domicile's engine rather than their own
   # Electron: `command` as `domicile open --electron` takes it, the app found
-  # from its program, and the command itself what runs should the engine
-  # not run the app.
+  # from its program.  Their packages have no Electron (see the overlay
+  # below), so should the engine not run an app, it doesn't open at all
+  # rather than quietly running on its own Electron.
   onTheEngine = command:
     [
       "${hm.programs.domicile.package}/bin/domicile"
@@ -346,6 +347,27 @@
     then null
     else lib.last (lib.splitString "/" hm.colorTheme.name);
 in {
+  # The apps that run on the engine, every install of them on this machine,
+  # without the Electron they would otherwise run on: a broken app fails
+  # loudly instead of falling back.  After ui/claude-desktop's overlay, which
+  # makes `claude-desktop`.  ChatGPT keeps its own: it runs on OpenAI's fork
+  # only (see `apps.chatgpt`).
+  nixpkgs.overlays = lib.mkAfter [
+    (final: prev: let
+      withoutElectron = config.flake-inputs.domicile.lib.withoutElectron final;
+    in {
+      claude-desktop = withoutElectron {
+        package = prev.claude-desktop;
+        program = "lib/claude-desktop/claude-desktop";
+      };
+      element-desktop = import ./element-without-electron.nix final prev.element-desktop;
+      slack = withoutElectron {
+        package = prev.slack;
+        program = "lib/slack/slack";
+      };
+    })
+  ];
+
   primary-user.home-manager = {
     imports = [config.flake-inputs.domicile.homeManagerModules.default];
 
