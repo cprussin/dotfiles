@@ -104,8 +104,8 @@ in {
             path = "${config.primary-user.home}/Phone/WhatsApp Media";
             devices = ["crux" "pegasus" "pegasus-2"];
           };
-          SMS_Backup = {
-            path = "${config.primary-user.home}/Phone/SMS";
+          Backups = {
+            path = "${config.primary-user.home}/Phone/Backups";
             devices = ["crux" "pegasus" "pegasus-2"];
           };
           Game_Boy_Saves = {
