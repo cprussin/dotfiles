@@ -70,6 +70,9 @@ class Config:
         self.keep = int(env.get("KEEP_SNAPSHOTS", "2"))
         self.idle_days = int(env.get("IDLE_DAYS", "7"))
         self.run_days = int(env.get("RUN_DAYS", "1"))
+        # How long after its last job a clone may be destroyed for another's
+        # room: longer than a cold build plus the wait for the next runner.
+        self.evict_after = int(env.get("EVICT_AFTER_HOURS", "12")) * 3600
         # How long a job waits for the start that holds its clone to end.  A
         # pull request's engine job is queued the moment its build job ends,
         # and often lands on the other runner while the build's runner is
@@ -159,6 +162,20 @@ class System:
         with open(path, "a") as handle:
             fcntl.flock(handle, fcntl.LOCK_EX)
             yield
+
+    @contextlib.contextmanager
+    def try_lock(self, path):
+        """Like `lock`, but yields False at once when another request holds
+        it.  For taking a second clone's lock while holding one's own: a
+        blocking take could wait on a request that waits on this one."""
+        os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+        with open(path, "a") as handle:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+                return
+            yield True
 
     def unit_property(self, unit, name):
         return self.run("systemctl", "show", "--property", name, "--value", unit).strip()
@@ -437,8 +454,13 @@ def claim(config, system, caller, key, pin, wanted):
         if not chosen:
             raise Refused("no tree has been snapshotted yet; a trusted build makes the first")
         origin, slot = chosen[-1][0], chosen[-1][1]
-        free = int(system.zfs("get", "-H", "-p", "-o", "value", "available", config.sandbox_dataset).strip())
-        if free < config.min_free:
+        room = make_room(config, system, key)
+        if room == "coming":
+            # What was destroyed is still being freed: the caller tries again,
+            # outside this lock, until its deadline.
+            raise Busy(f"{config.sandbox_dataset} is freeing the clones destroyed for room")
+        if room == "none":
+            free = available(config, system)
             raise Refused(
                 f"{config.sandbox_dataset} has {free // GIB}G free and a sandbox build may need "
                 f"{config.min_free // GIB}G; not starting one it may not finish"
@@ -490,6 +512,84 @@ def claim(config, system, caller, key, pin, wanted):
             system.zfs("set", "domicile:chowned=yes", dataset)
     system.write(f"{lease}.target", target + "\n")
     return target
+
+
+def available(config, system):
+    return int(system.zfs("get", "-H", "-p", "-o", "value", "available", config.sandbox_dataset).strip())
+
+
+def freeing(config, system, free):
+    """Bytes ZFS is still freeing in the background that will raise `free`:
+    the pool's, unless the sandbox dataset's quota is what limits it."""
+    quota, used = (
+        int(v) if v.isdigit() else 0
+        for v in system.zfs("get", "-H", "-p", "-o", "value", "quota,used", config.sandbox_dataset).split()
+    )
+    if quota and quota - used <= free:
+        return 0
+    pool = config.sandbox_dataset.partition("/")[0]
+    out = system.run("zpool", "get", "-H", "-p", "-o", "value", "freeing", pool).strip()
+    return int(out) if out.isdigit() else 0
+
+
+def make_room(config, system, key):
+    """Free room for a new clone by destroying the least recently used clones
+    no job holds, oldest first, until a build fits.  Returns whether the room
+    is there, is coming (blocks still being freed), or is not.
+
+    A clone is only its pull request's or run's build cache: the next job of
+    one destroyed here clones afresh and builds cold.  Without this, the open
+    pull requests that built once hold their clones until they close or sit
+    idle a week, and a new build is refused while the room sits in caches no
+    job is using.
+
+    Never touched: a clone whose lease is live, whose lock another request
+    holds, or that a job used within `evict_after` -- a run's engine job mounts
+    the clone its build job left, and fails if it is gone, so a clone stays
+    for as long as a build and the wait for the next runner can take.
+    Nothing here sleeps: the caller holds its own clone's lock, and ZFS frees
+    a destroyed clone's blocks in the background, so waiting for them is the
+    caller's to do between tries.
+    """
+    free = available(config, system)
+    if free >= config.min_free:
+        return "room"
+    now = system.now()
+    out = system.zfs(
+        "list", "-H", "-p", "-o", "name,creation,domicile:last-used,used", "-r", "-d", "1", config.sandbox_dataset,
+    )
+    candidates = []
+    for line in out.splitlines():
+        name, created, last_used, used = (line.split("\t") + ["", "", ""])[:4]
+        other = name.rpartition("/")[2]
+        if name == config.sandbox_dataset or other == key or not re.fullmatch(r"(pr|run)-[0-9]+", other):
+            continue
+        last = int(last_used) if last_used.isdigit() else int(created)
+        if now - last < config.evict_after:
+            continue
+        candidates.append((last, other, name, int(used) if used.isdigit() else 0))
+    pending = freeing(config, system, free)
+    for _, other, name, used in sorted(candidates):
+        if free + pending >= config.min_free:
+            break
+        with system.try_lock(key_lock(config, other)) as mine:
+            if not mine or live(system, system.read(lease_path(config, other))):
+                continue
+            try:
+                system.zfs("destroy", name)
+            except Refused as error:  # a busy clone is no reason to stop looking
+                print(f"left {other}: {error}", file=sys.stderr)
+                continue
+            system.remove(lease_path(config, other))
+            system.remove(f"{lease_path(config, other)}.target")
+            print(f"destroyed {other}'s idle clone for room", file=sys.stderr)
+            pending += used
+        free = available(config, system)
+    if free >= config.min_free:
+        return "room"
+    if free + pending >= config.min_free:
+        return "coming"
+    return "none"
 
 
 # --- clearing up ------------------------------------------------------------------

@@ -60,10 +60,14 @@ class Fake:
         self.fail_chown = False
         self.on_sleep = []
         self.held = set()
+        self.busy_locks = set()
+        self.freed_later = 0
 
     # System
     def run(self, *argv):
         self.ran.append(argv)
+        if argv[0] == "zpool":
+            return f"{getattr(self, 'pending_free', 0)}\n"
         if self.fail_chown and "chown" in argv:
             raise helper.Refused("chown failed")
         return ""
@@ -81,7 +85,11 @@ class Fake:
             rows = []
             for name, props in self.datasets.items():
                 if name == SANDBOX or name.startswith(SANDBOX + "/"):
-                    if any("creation" in a for a in args):
+                    if any("creation" in a and a.endswith(",used") for a in args):
+                        rows.append(
+                            f"{name}\t{props.get('creation', 0)}\t{props.get('domicile:last-used', '-')}\t{props.get('size', 0)}"
+                        )
+                    elif any("creation" in a for a in args):
                         rows.append(
                             f"{name}\t{props.get('creation', 0)}\t{props.get('domicile:last-used', '-')}\t{props.get('origin', '-')}"
                         )
@@ -109,8 +117,14 @@ class Fake:
                 assert not any(p.get("origin") == name for p in self.datasets.values()), "destroyed a cloned snapshot"
                 self.snapshots = [s for s in self.snapshots if s[0] != name]
             else:
-                del self.datasets[name]
+                size = self.datasets.pop(name).get("size", 0)
+                # ZFS frees a destroyed clone's blocks in the background.
+                self.free += size - self.freed_later
+                self.pending_free = getattr(self, "pending_free", 0) + self.freed_later
             return ""
+        if verb == "get" and "quota,used" in args:
+            quota = getattr(self, "quota", 0)
+            return f"{quota}\n{quota - getattr(self, 'quota_room', self.free) if quota else 0}\n"
         if verb == "get":
             return f"{self.free}\n"
         if verb == "clone":
@@ -159,6 +173,14 @@ class Fake:
         finally:
             self.held.discard(path)
 
+    @contextlib.contextmanager
+    def try_lock(self, path):
+        if path in self.busy_locks or path in self.held:
+            yield False
+            return
+        with self.lock(path):
+            yield True
+
     def unit_property(self, unit, name):
         return self.units.get(unit, {}).get(name, "")
 
@@ -171,6 +193,9 @@ class Fake:
     def sleep(self, seconds):
         assert not self.held, "slept holding a lock"
         self.clock += seconds
+        step = getattr(self, "pending_free", 0) // getattr(self, "free_steps", 1) or getattr(self, "pending_free", 0)
+        self.free += step
+        self.pending_free = getattr(self, "pending_free", 0) - step
         for hook in self.on_sleep:
             hook()
 
@@ -476,6 +501,97 @@ class Cloning(unittest.TestCase):
         with self.assertRaises(helper.Refused):
             helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
         self.assertNotIn(f"{SANDBOX}/pr-12", self.fake.datasets)
+
+    HOURS = 3600
+
+    def idle(self, key, hours_ago, size, origin=None):
+        last = self.fake.clock - hours_ago * self.HOURS
+        self.fake.datasets[f"{SANDBOX}/{key}"] = {
+            "origin": origin or self.a, "creation": last, "domicile:last-used": str(last), "size": size,
+        }
+
+    def test_too_little_room_destroys_the_least_recently_used_idle_clone(self):
+        self.fake.free = 60 * helper.GIB
+        self.idle("pr-1", 30, 50 * helper.GIB)
+        self.idle("pr-2", 20, 50 * helper.GIB)
+        self.assertEqual(helper.clone(CONFIG, self.fake, sandbox(), PIN_A), "/build/trees/tree-0")
+        self.assertNotIn(f"{SANDBOX}/pr-1", self.fake.datasets)
+        self.assertIn(f"{SANDBOX}/pr-2", self.fake.datasets)
+        self.assertIn(f"{SANDBOX}/pr-12", self.fake.datasets)
+
+    def test_it_goes_on_to_the_next_oldest_until_a_build_fits(self):
+        self.fake.free = 10 * helper.GIB
+        self.idle("pr-1", 40, 50 * helper.GIB)
+        self.idle("run-5", 30, 50 * helper.GIB)
+        self.idle("pr-3", 20, 50 * helper.GIB)
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertNotIn(f"{SANDBOX}/pr-1", self.fake.datasets)
+        self.assertNotIn(f"{SANDBOX}/run-5", self.fake.datasets)
+        self.assertIn(f"{SANDBOX}/pr-3", self.fake.datasets)
+
+    def test_a_clone_used_within_the_grace_period_survives_even_with_its_job_gone(self):
+        # A run's engine job mounts the clone its build job left; the build's
+        # start has ended, so the lease is not live, but the clone is needed.
+        self.fake.free = 60 * helper.GIB
+        self.idle("pr-1", 2, 50 * helper.GIB)
+        self.fake.files["/run/domicile-sandbox/leases/pr-1"] = "github-runner-domicile-pr-two.service 0\n"
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertIn(f"{SANDBOX}/pr-1", self.fake.datasets)
+
+    def test_a_clone_a_live_job_holds_is_never_destroyed_and_when_all_are_held_it_is_refused(self):
+        self.fake.free = 60 * helper.GIB
+        self.idle("pr-1", 30, 50 * helper.GIB)
+        self.idle("pr-2", 20, 50 * helper.GIB)
+        holder = f"github-runner-domicile-pr-two.service {INV['github-runner-domicile-pr-two.service']}\n"
+        self.fake.files["/run/domicile-sandbox/leases/pr-1"] = holder
+        self.fake.files["/run/domicile-sandbox/leases/pr-2"] = holder
+        with self.assertRaises(helper.Refused) as raised:
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertNotIsInstance(raised.exception, helper.Busy)
+        self.assertIn(f"{SANDBOX}/pr-1", self.fake.datasets)
+        self.assertIn(f"{SANDBOX}/pr-2", self.fake.datasets)
+        self.assertNotIn(f"{SANDBOX}/pr-12", self.fake.datasets)
+
+    def test_a_clone_whose_lock_another_request_holds_is_left(self):
+        self.fake.free = 60 * helper.GIB
+        self.idle("pr-1", 30, 50 * helper.GIB)
+        self.idle("pr-2", 20, 50 * helper.GIB)
+        self.fake.busy_locks.add("/run/domicile-sandbox/locks/pr-1")
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertIn(f"{SANDBOX}/pr-1", self.fake.datasets)
+        self.assertNotIn(f"{SANDBOX}/pr-2", self.fake.datasets)
+
+    def test_room_freed_in_the_background_destroys_only_what_is_needed_and_is_waited_for(self):
+        self.fake.free = 60 * helper.GIB
+        self.fake.freed_later = 50 * helper.GIB
+        self.fake.free_steps = 3
+        self.idle("pr-1", 30, 50 * helper.GIB)
+        self.idle("pr-2", 20, 50 * helper.GIB)
+        self.assertEqual(helper.clone(CONFIG, self.fake, sandbox(), PIN_A), "/build/trees/tree-0")
+        self.assertNotIn(f"{SANDBOX}/pr-1", self.fake.datasets)
+        self.assertIn(f"{SANDBOX}/pr-2", self.fake.datasets)
+
+    def test_the_pool_freeing_others_blocks_is_no_room_while_the_quota_limits(self):
+        # Blocks the pool frees elsewhere don't raise a quota-bound dataset's room.
+        self.fake.free = 60 * helper.GIB
+        self.fake.quota, self.fake.quota_room = 200 * helper.GIB, 60 * helper.GIB
+        self.fake.pending_free = 500 * helper.GIB
+        self.idle("pr-1", 30, 50 * helper.GIB)
+        self.assertEqual(helper.make_room(CONFIG, self.fake, "pr-12"), "room")
+        self.assertNotIn(f"{SANDBOX}/pr-1", self.fake.datasets)
+
+    def test_not_enough_even_with_every_idle_clone_gone_is_refused(self):
+        self.fake.free = 10 * helper.GIB
+        self.idle("pr-1", 30, 20 * helper.GIB)
+        with self.assertRaises(helper.Refused):
+            helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertNotIn(f"{SANDBOX}/pr-12", self.fake.datasets)
+
+    def test_room_enough_destroys_nothing(self):
+        self.idle("pr-1", 30, 50 * helper.GIB)
+        helper.clone(CONFIG, self.fake, sandbox(), PIN_A)
+        self.assertIn(f"{SANDBOX}/pr-1", self.fake.datasets)
 
     def test_a_bad_pin(self):
         with self.assertRaises(helper.Refused):
