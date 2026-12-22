@@ -24,8 +24,9 @@
 #
 # A pull request keeps its clone across its jobs -- so a second push builds
 # incrementally on its own work -- and the timer below destroys it once the
-# pull request is closed or has sat idle for a week.  A clone stores only the
-# blocks it changes.
+# pull request is closed or has sat idle for a week.  When a new clone would
+# not fit, `clone` first destroys the least recently used clones no job holds:
+# a clone is only a build cache.  A clone stores only the blocks it changes.
 #
 # WHO IS ASKING comes from the kernel, never from the request: the socket's
 # peer credentials give a uid and a pid, the pid's cgroup names the unit, and
