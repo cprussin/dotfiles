@@ -28,7 +28,7 @@
     "claude-desktop-apt-amd64": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-tzYtvZfZhQXFo6gGfeRCVahKn/UDgQb/z/mEbZ7ZZ6g=",
+        "narHash": "sha256-dEx0mlbuNzukPc6Lg1wNvzwpwZb6BG9uGWmI8umQuMQ=",
         "type": "file",
         "url": "https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-amd64/Packages"
       },
@@ -40,7 +40,7 @@
     "claude-desktop-apt-arm64": {
       "flake": false,
       "locked": {
-        "narHash": "sha256-CheVzRhF7k1e2Ib80nqEnJhV/Sj5pXa0Ttzpwe5JrnU=",
+        "narHash": "sha256-l8/RjWaXIHw1oIcKNi/9dQ6gc7f0ARKh9xa522RlaIg=",
         "type": "file",
         "url": "https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-arm64/Packages"
       },
@@ -91,11 +91,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1798096646,
-        "narHash": "sha256-0O99rgRCQIXxkUnVuPXAoR4iP9z/l+ndJwHVKP6DHr8=",
+        "lastModified": 1798153509,
+        "narHash": "sha256-r46owzkB+5h7MPsP37rmVbx/mv2PLBk/pUew3WC125Q=",
         "owner": "cprussin",
         "repo": "domicile",
-        "rev": "a6b004186f0b94e7e6d5ccbecb45861575e8229d",
+        "rev": "0514bc383847dfb4e6d578825c260d02cf70324b",
         "type": "github"
       },
       "original": {
