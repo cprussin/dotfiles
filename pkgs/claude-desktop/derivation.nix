@@ -66,10 +66,11 @@
   wrapGAppsHook3,
   xdg-utils,
 }: let
-  # 19.56994.1 opens no window on domicile's engine: domicile's sandbox refuses
-  # what its main process does as it starts (cprussin/domicile#4327).  Drop
-  # this once the pinned `domicile` has the fix.
-  heldVersion = "19.39161.7";
+  # 20.3155.1 asks for a restart of the desktop the first time it opens on
+  # domicile's engine, which registers one of its URL schemes with fewer
+  # privileges (cprussin/domicile#4398).  Drop this once the pinned `domicile`
+  # has the fix.
+  heldVersion = "19.56994.1";
 
   inherit
     (callPackage ../../lib/apt-package.nix {} {
