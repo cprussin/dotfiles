@@ -5,7 +5,8 @@
 # https://github.com/poeck/claude-desktop-nix-flake (MIT).
 #
 # Version and hash come from the apt index, a flake input: `nix flake update`
-# picks up new releases.  See lib/apt-package.nix.
+# picks up new releases once `heldVersion` below is gone.  See
+# lib/apt-package.nix.
 {
   lib,
   stdenv,
@@ -65,11 +66,17 @@
   wrapGAppsHook3,
   xdg-utils,
 }: let
+  # 19.56994.1 opens no window on domicile's engine: domicile's sandbox refuses
+  # what its main process does as it starts (cprussin/domicile#4327).  Drop
+  # this once the pinned `domicile` has the fix.
+  heldVersion = "19.39161.7";
+
   inherit
     (callPackage ../../lib/apt-package.nix {} {
       package = "claude-desktop";
       baseUrl = "https://downloads.claude.ai/claude-desktop/apt/stable";
       indexes = aptIndexes;
+      version = heldVersion;
     })
     version
     src
