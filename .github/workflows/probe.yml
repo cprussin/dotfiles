@@ -1,0 +1,14 @@
+name: Probe
+on:
+  push:
+    branches: [probe-workflow-pull-request]
+permissions:
+  contents: write
+  pull-requests: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - run: gh pr create -R "$GITHUB_REPOSITORY" --draft --base main --head probe-workflow-pull-request --title "Probe, closing" --body "Checks that a workflow here may open a pull request."
+        env:
+          GH_TOKEN: ${{ github.token }}
