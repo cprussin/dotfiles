@@ -34,10 +34,11 @@
     #
     # `stable` is the newest `main` built on the production engine; `main`
     # itself can sit on a slower checked engine build for a night.
+    # .github/workflows/pin-domicile-stable.yml moves the lock to it.
     domicile.url = "github:cprussin/domicile/stable";
     # The vendor's apt indexes, not the .debs: `nix flake update` re-fetches
-    # these and lib/apt-package.nix reads the newest version and its hash out
-    # of them, so claude-desktop upgrades with everything else.
+    # these and lib/apt-package.nix reads the .deb's path and hash out of
+    # them, for the version pkgs/claude-desktop holds.
     claude-desktop-apt-amd64 = {
       url = "https://downloads.claude.ai/claude-desktop/apt/stable/dists/stable/main/binary-amd64/Packages";
       flake = false;

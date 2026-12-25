@@ -1,0 +1,114 @@
+name: Pin domicile stable
+
+# Move the `domicile` input to the newest `stable` that is safe to deploy, and
+# once this repository's checks pass on it, open a pull request with it and
+# merge that.  Nothing is deployed.  See .github/scripts/pin-domicile-stable.sh.
+#
+# On a timer because domicile can't start a workflow here without a token of
+# its own, and because `stable` moves with every merge there: one pin takes all
+# of a few hours' moves.
+on:
+  schedule:
+    - cron: "40 3-23/4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  pick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    outputs:
+      base: ${{ steps.base.outputs.sha }}
+      title: ${{ steps.pin.outputs.title }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: main
+      - id: base
+        run: echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
+      - uses: cachix/install-nix-action@v32
+      - name: Move the lock
+        id: pin
+        run: .github/scripts/pin-domicile-stable.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      # What of ci.yml a new domicile can break.  Its other jobs build things
+      # that don't depend on domicile.  A pull request opened with this
+      # workflow's token doesn't start ci.yml, so these are its only checks.
+      - name: nix flake check
+        if: steps.pin.outputs.title
+        run: nix flake check --print-build-logs --all-systems
+      - name: Instantiate the machines
+        if: steps.pin.outputs.title
+        run: |
+          for machine in lyra crux; do
+            nix eval --raw \
+              ".#colmenaHive.nodes.$machine.config.system.build.toplevel.drvPath"
+            echo
+          done
+      - name: Build claude-desktop
+        if: steps.pin.outputs.title
+        run: |
+          nix build --no-link --print-build-logs \
+            ".#colmenaHive.nodes.lyra.pkgs.claude-desktop"
+      - uses: actions/upload-artifact@v7
+        if: steps.pin.outputs.title
+        with:
+          name: flake-lock
+          path: flake.lock
+          if-no-files-found: error
+
+  # Its own job, so nothing that runs Nix holds a token that can write.
+  land:
+    needs: pick
+    if: needs.pick.outputs.title
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # The commit that was checked.
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.pick.outputs.base }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: flake-lock
+      - name: Open the pull request
+        run: |
+          # What was checked is the lock on that commit, not on a newer main.
+          if [ "$(gh api "repos/$GITHUB_REPOSITORY/commits/main" --jq .sha)" != "$BASE" ]; then
+            echo "main moved since; the next run pins" >&2
+            exit 1
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git switch -c "$BRANCH"
+          git commit flake.lock -m "$TITLE" -m "$TRAILER"
+          git push --force origin "$BRANCH"
+          # One is still open if an earlier run failed to merge it.
+          if [ -z "$(gh pr list --head "$BRANCH" --json number --jq '.[].number')" ]; then
+            gh pr create --base main --head "$BRANCH" --title "$TITLE" \
+              --body "$BODY"
+          else
+            gh pr edit "$BRANCH" --title "$TITLE" --body "$BODY"
+          fi
+      # `-R` keeps gh from switching the checkout to main, which isn't in it.
+      - name: Merge it
+        run: |
+          gh pr merge "$BRANCH" -R "$GITHUB_REPOSITORY" --squash --delete-branch \
+            --match-head-commit "$(git rev-parse HEAD)" --body "$TRAILER"
+    env:
+      BASE: ${{ needs.pick.outputs.base }}
+      BODY: "Opened and merged by [this run](${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}), which checked it."
+      BRANCH: pin-domicile-stable
+      GH_TOKEN: ${{ github.token }}
+      TITLE: ${{ needs.pick.outputs.title }}
+      TRAILER: "Co-Authored-By: Connor Prussin <connor@prussin.net>"
