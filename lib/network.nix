@@ -56,8 +56,8 @@ in {
     printotron = "fc42::1:1:1";
     "5428-la-forest-drive-ipad" = "fc42::1:1:2";
     shauna-computer = "fc42::2:0:0";
-    shauna-computer-2 = "fc42::2:0:1";
-    shauna-phone = "fc42::2:0:2";
+    shauna-phone = "fc42::2:0:1";
+    shauna-computer-2 = "fc42::2:0:2";
   };
 
   wireguard4 = mkNetwork "10.43.0.0/16" {
@@ -69,7 +69,7 @@ in {
     printotron = "10.43.2.1";
     "5428-la-forest-drive-ipad" = "10.43.2.2";
     shauna-computer = "10.43.3.0";
-    shauna-computer-2 = "10.43.3.1";
-    shauna-phone = "10.43.3.2";
+    shauna-phone = "10.43.3.1";
+    shauna-computer-2 = "10.43.3.2";
   };
 }
