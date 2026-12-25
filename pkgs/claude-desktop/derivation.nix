@@ -4,8 +4,8 @@
 # can't find QEMU's firmware -- is adapted from
 # https://github.com/poeck/claude-desktop-nix-flake (MIT).
 #
-# Version and hash come from the apt index, a flake input: `nix flake update`
-# picks up new releases.  See lib/apt-package.nix.
+# The hash comes from the apt index, a flake input, for the release
+# `testedVersion` below names.  See lib/apt-package.nix.
 {
   lib,
   stdenv,
@@ -65,11 +65,18 @@
   wrapGAppsHook3,
   xdg-utils,
 }: let
+  # The newest release seen to open on domicile's engine.  New ones have failed
+  # to (cprussin/domicile#4327, cprussin/domicile#4398), and
+  # .github/workflows/pin-domicile-stable.yml refreshes the index unattended,
+  # so open a release on the engine before moving this to it.
+  testedVersion = "20.3155.1";
+
   inherit
     (callPackage ../../lib/apt-package.nix {} {
       package = "claude-desktop";
       baseUrl = "https://downloads.claude.ai/claude-desktop/apt/stable";
       indexes = aptIndexes;
+      version = testedVersion;
     })
     version
     src
