@@ -67,8 +67,8 @@
 }: let
   # The newest release seen to open on domicile's engine.  New ones have failed
   # to (cprussin/domicile#4327, cprussin/domicile#4398), and
-  # .github/workflows/pin-domicile-stable.yml refreshes the index unattended,
-  # so open a release on the engine before moving this to it.
+  # .github/workflows/pin-domicile-stable.yml refreshes the index unattended.
+  # Renovate moves this weekly, and CI's "open claude-desktop" opens it.
   testedVersion = "20.3155.1";
 
   inherit

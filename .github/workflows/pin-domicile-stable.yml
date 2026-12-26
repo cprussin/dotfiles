@@ -26,6 +26,7 @@ jobs:
     outputs:
       base: ${{ steps.base.outputs.sha }}
       title: ${{ steps.pin.outputs.title }}
+      unopened: ${{ steps.pin.outputs.unopened }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -33,6 +34,14 @@ jobs:
       - id: base
         run: echo "sha=$(git rev-parse HEAD)" >>"$GITHUB_OUTPUT"
       - uses: cachix/install-nix-action@v32
+        with:
+          # As in ci.yml's open-claude-desktop.
+          extra_nix_config: |
+            extra-substituters = https://packages.domicile-desktop.com/nix
+            extra-trusted-public-keys = packages.domicile-desktop.com-2:+TorPPTN/N/cgo1D2/+67rXvOw9VcJXx0Uw3kWaIAqo=
+      # The engine's sandbox needs it, and Ubuntu restricts it.
+      - name: Allow user namespaces
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
       - name: Move the lock
         id: pin
         run: .github/scripts/pin-domicile-stable.sh
@@ -112,3 +121,15 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TITLE: ${{ needs.pick.outputs.title }}
       TRAILER: "Co-Authored-By: Connor Prussin <connor@prussin.net>"
+
+  # Fails the run, which has still refreshed the apt indexes.
+  unopened:
+    needs: pick
+    if: needs.pick.outputs.unopened
+    runs-on: ubuntu-latest
+    steps:
+      - run: |
+          echo "::error::Claude desktop doesn't open on domicile $PIN, so it isn't pinned"
+          exit 1
+        env:
+          PIN: ${{ needs.pick.outputs.unopened }}

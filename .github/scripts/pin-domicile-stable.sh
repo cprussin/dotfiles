@@ -13,11 +13,14 @@
 #   they end, and the next push cancels them, so an older commit than the tip
 #   is often the newest that qualifies.
 #
+# - Claude desktop opens on it.
+#
 # The indexes are refreshed even when no commit qualifies: the vendor changes
 # them under the lock, which then fails every eval.
 #
 # Sets the step output `title` to the commit title for what changed, and leaves
-# it unset when nothing did.  Needs `gh`, `jq` and `nix`.
+# it unset when nothing did.  Sets `unopened` to a commit Claude desktop didn't
+# open on.  Needs `gh`, `jq` and `nix`.
 set -euo pipefail
 
 REPO=cprussin/domicile
@@ -25,6 +28,7 @@ CHECKS='["Nix build","Cargo test","Turbo test","End to end"]'
 
 nix flake update claude-desktop-apt-amd64 claude-desktop-apt-arm64
 title="Refresh the Claude desktop apt index lock"
+indexes="$(cat flake.lock)"
 
 current="$(jq -r '.nodes.domicile.locked.rev' flake.lock)"
 status="$(gh api "repos/$REPO/compare/$current...stable" --jq .status)"
@@ -73,7 +77,12 @@ if [ -n "$pin" ]; then
     flake.lock >flake.lock.new
   mv flake.lock.new flake.lock
   nix flake lock --no-update-lock-file
-  title="Pin domicile stable ${pin:0:7}"
+  if env -u GH_TOKEN .github/scripts/open-claude-desktop.sh; then
+    title="Pin domicile stable ${pin:0:7}"
+  else
+    printf '%s\n' "$indexes" >flake.lock
+    echo "unopened=${pin:0:7}" >>"${GITHUB_OUTPUT:-/dev/null}"
+  fi
 else
   echo "nothing newer than ${current:0:7} is ready"
 fi
