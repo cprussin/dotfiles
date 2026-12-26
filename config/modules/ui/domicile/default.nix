@@ -28,7 +28,6 @@
   capitalOneShopping = "nenlahapcbofgnanklpelkaejcehkggg";
   nightly = "fiikommddbeccaoicoejoniammnalkfa";
   onePassword = "aeblfdkhhhdcdjpifhhbdiojplfjncoa";
-  phantom = "bfnaelmomeimhlpmgjnjophhpkkoljpa";
   rabby = "acmacodkjbdgmoleebolmdjonilkdbch";
   ramp = "idefohglmnkliiadgfofeokcpjobdeik";
   solflare = "bhhhlbepdkbapadjdnnojkbgioiodbic";
@@ -573,7 +572,6 @@ in {
           capitalOneShopping
           nightly
           onePassword
-          phantom
           rabby
           ramp
           solflare
