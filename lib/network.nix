@@ -51,7 +51,6 @@ in {
     crux = "fc42::1";
     lyra = "fc42::1:0:0";
     pegasus = "fc42::1:0:1";
-    pegasus-2 = "fc42::1:0:2";
     steam-deck = "fc42::1:1:0";
     printotron = "fc42::1:1:1";
     "5428-la-forest-drive-ipad" = "fc42::1:1:2";
@@ -64,7 +63,6 @@ in {
     crux = "10.43.0.1";
     lyra = "10.43.1.0";
     pegasus = "10.43.1.1";
-    pegasus-2 = "10.43.1.2";
     steam-deck = "10.43.2.0";
     printotron = "10.43.2.1";
     "5428-la-forest-drive-ipad" = "10.43.2.2";

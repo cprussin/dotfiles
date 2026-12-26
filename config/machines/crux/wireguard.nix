@@ -12,7 +12,6 @@
   peer-public-keys = {
     lyra = "YBmJgSv7PlVWIWf6jzH6UG1SH6Pobe8q2cJQU/65xis=";
     pegasus = "/Phxyz17TsvsS+sSCK4cme0EH6kZTvj3Z85O36my51w=";
-    pegasus-2 = "y5XwDhpQyDPaYJBT4XdSRBCYDeQh2GnK4BSTM841Hi8=";
     steam-deck = "AVscY2MnbeE7H3QkBWmJFhFJ6tMQR/77259nNZoaFwM=";
     printotron = "9T+j7wSMDyCliZ3Li4VCo+3VAY3S30OTQI3lhWnMiBA=";
     "5428-la-forest-drive-ipad" = "RxZKotpDLh5Rob0JK42hS/z+LDNnvWW+W5iGeZukxy4=";
