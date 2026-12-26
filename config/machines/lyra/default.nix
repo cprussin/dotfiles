@@ -373,7 +373,6 @@ in {
         "tank/data/Scratch".mountpoint = "/home/${config.primary-user.name}/Scratch";
         "tank/data/Stardew Valley Saves".mountpoint = "/home/${config.primary-user.name}/.config/StardewValley/Saves";
         "tank/nix".mountpoint = "/nix";
-        "tank/persisted-state/Brave-Browser".mountpoint = "/home/${config.primary-user.name}/.config/BraveSoftware/Brave-Browser";
         "tank/persisted-state/Element".mountpoint = "/home/${config.primary-user.name}/.config/Element";
         "tank/persisted-state/PrusaSlicer".mountpoint = "/home/${config.primary-user.name}/.config/PrusaSlicer";
         "tank/persisted-state/Slack".mountpoint = "/home/${config.primary-user.name}/.config/Slack";
