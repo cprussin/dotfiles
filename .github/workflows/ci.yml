@@ -127,7 +127,6 @@ jobs:
       matrix:
         package:
           - chatgpt
-          - claude-desktop
           - dircolors-solarized
           - emojione-png
           - pass
@@ -139,6 +138,26 @@ jobs:
         run: |
           nix build --print-build-logs \
             ".#colmenaHive.nodes.lyra.pkgs.${{ matrix.package }}"
+
+  # Building Claude desktop doesn't show that it opens, and releases have failed
+  # to.  Renovate offers each new one in its weekly pull request.
+  open-claude-desktop:
+    name: open claude-desktop
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cachix/install-nix-action@v32
+        with:
+          # Without it this compiles domicile.
+          extra_nix_config: |
+            extra-substituters = https://packages.domicile-desktop.com/nix
+            extra-trusted-public-keys = packages.domicile-desktop.com-2:+TorPPTN/N/cgo1D2/+67rXvOw9VcJXx0Uw3kWaIAqo=
+      # The engine's sandbox needs it, and Ubuntu restricts it.
+      - name: Allow user namespaces
+        run: sudo sysctl kernel.apparmor_restrict_unprivileged_userns=0
+      - name: Open claude-desktop
+        run: .github/scripts/open-claude-desktop.sh
 
   # The slowest jobs here, so they set the workflow's wall-clock: about four
   # minutes each, three of which are one `mksquashfs` call compressing the store

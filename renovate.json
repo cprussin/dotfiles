@@ -12,6 +12,17 @@
   "lockFileMaintenance": {
     "enabled": true
   },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "The Claude desktop release that dotfiles holds.",
+      "managerFilePatterns": ["/^pkgs/claude-desktop/derivation\\.nix$/"],
+      "matchStrings": ["testedVersion = \"(?<currentValue>[^\"]+)\";"],
+      "depNameTemplate": "claude-desktop",
+      "datasourceTemplate": "deb",
+      "registryUrlTemplate": "https://downloads.claude.ai/claude-desktop/apt/stable?suite=stable&components=main&binaryArch=amd64"
+    }
+  ],
   "packageRules": [
     {
       "description": "One weekly PR with every update; a Claude routine fixes it up (lockfiles, flake hashes, breaking changes) and merges it.",
@@ -28,6 +39,12 @@
       ],
       "groupName": "all dependencies",
       "groupSlug": "all"
+    },
+    {
+      "description": "The apt index gives no release dates, so a minimum age would hold every release back.",
+      "matchDatasources": ["deb"],
+      "matchPackageNames": ["claude-desktop"],
+      "minimumReleaseAge": null
     }
   ]
 }
