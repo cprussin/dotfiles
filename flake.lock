@@ -175,6 +175,22 @@
         "url": "https://connor.prussin.net/pubkey.asc"
       }
     },
+    "home-assistant-version": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1798338847,
+        "narHash": "sha256-2ypcDPx/MTCbzayv3aFLrv3TPLve3v86AuFo2aJPI1A=",
+        "owner": "home-assistant",
+        "repo": "version",
+        "rev": "23c4b81a3204a06cfabf18bbf9a41c8d9b8e5f09",
+        "type": "github"
+      },
+      "original": {
+        "owner": "home-assistant",
+        "repo": "version",
+        "type": "github"
+      }
+    },
     "home-manager": {
       "inputs": {
         "nixpkgs": [
@@ -334,6 +350,7 @@
         "domicile": "domicile",
         "flake-utils": "flake-utils",
         "gpg-key": "gpg-key",
+        "home-assistant-version": "home-assistant-version",
         "home-manager": "home-manager",
         "mkCli": "mkCli",
         "nixos-hardware": "nixos-hardware",
