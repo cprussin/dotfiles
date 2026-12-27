@@ -143,6 +143,7 @@
 in {
   imports = [
     ../../profiles/laptop
+    ./dictation-model.nix
   ];
 
   primary-user.name = "cprussin";
