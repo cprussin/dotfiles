@@ -9,7 +9,13 @@
     inherit (pkgs.stdenv.hostPlatform) system;
   };
   unstable-pkgs-overlay = _: _: {
-    inherit (pkgs-unstable) zwave-js-server;
+    # Its build runs an old yargs that Node 26, unstable's default, can't load.
+    # Drop the override once nixpkgs' own zwave-js-server builds.
+    zwave-js-server = pkgs-unstable.zwave-js-server.override {
+      buildNpmPackage = pkgs-unstable.buildNpmPackage.override {
+        nodejs = pkgs-unstable.nodejs_24;
+      };
+    };
 
     # Linux builds only exist from unstable on; drop this once stable has one.
     #
