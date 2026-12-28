@@ -23,7 +23,8 @@ in {
   };
 
   networking.firewall.interfaces = {
-    prussinnet.allowedTCPPorts = [80 443];
+    # 18555 is live camera video over WebRTC, from Home Assistant's own go2rtc.
+    prussinnet.allowedTCPPorts = [80 443 18555];
     podman0.allowedTCPPorts = [3000];
     # Govee LAN API (used by the govee_light_local HA integration): multicast
     # discovery/status on 4001, discovery replies on 4002, device commands on
@@ -84,7 +85,10 @@ in {
         (host: node: "--add-host=${host}:${node.address}")
         (builtins.removeAttrs network.home ["id" "prefixLength" "router"])
       );
-    volumes = ["/var/lib/hass:/config"];
+    volumes = [
+      "/var/lib/hass:/config"
+      "${pkgs.home-assistant-custom-components.frigate}/custom_components/frigate:/config/custom_components/frigate:ro"
+    ];
   };
 
   systemd.services = {
@@ -104,7 +108,10 @@ in {
     };
     podman-home-assistant = {
       requires = ["import-tank.service"];
-      after = ["import-tank.service"];
+      # Every start installs the Frigate integration's python packages from
+      # PyPI, so it needs dns.
+      wants = ["coredns.service"];
+      after = ["import-tank.service" "coredns.service"];
       # Container storage is a nofail mount; don't start on the tmpfs under it.
       unitConfig.RequiresMountsFor = "/var/lib/containers";
     };
