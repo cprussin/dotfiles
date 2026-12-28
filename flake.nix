@@ -51,6 +51,11 @@
       url = "https://connor.prussin.net/pubkey.asc";
       flake = false;
     };
+    # Its stable.json names the current release, which picks the image crux runs.
+    home-assistant-version = {
+      url = "github:home-assistant/version";
+      flake = false;
+    };
     mkCli.url = "github:cprussin/mkCli";
     nixos-hardware.url = "github:NixOS/nixos-hardware";
     zoom-frm = {

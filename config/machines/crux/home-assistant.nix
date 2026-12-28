@@ -6,6 +6,7 @@
 }: let
   passwords = pkgs.callPackage ../../../lib/passwords.nix {};
   network = pkgs.callPackage ../../../lib/network.nix {};
+  versions = lib.importJSON "${config.flake-inputs.home-assistant-version}/stable.json";
 in {
   deployment.keys = {
     "home-assistant.internal.prussin.net.crt" = {
@@ -68,7 +69,7 @@ in {
   };
 
   virtualisation.oci-containers.containers.home-assistant = {
-    image = "ghcr.io/home-assistant/home-assistant:stable";
+    image = "ghcr.io/home-assistant/home-assistant:${versions.homeassistant.default}";
     environment.TZ = "America/Los_Angeles";
     extraOptions =
       [
