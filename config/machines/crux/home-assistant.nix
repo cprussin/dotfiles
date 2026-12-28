@@ -85,10 +85,7 @@ in {
         (host: node: "--add-host=${host}:${node.address}")
         (builtins.removeAttrs network.home ["id" "prefixLength" "router"])
       );
-    volumes = [
-      "/var/lib/hass:/config"
-      "${pkgs.home-assistant-custom-components.frigate}/custom_components/frigate:/config/custom_components/frigate:ro"
-    ];
+    volumes = ["/var/lib/hass:/config"];
   };
 
   systemd.services = {
@@ -108,8 +105,8 @@ in {
     };
     podman-home-assistant = {
       requires = ["import-tank.service"];
-      # Every start installs the Frigate integration's python packages from
-      # PyPI, so it needs dns.
+      # Every start installs the python packages of the integrations from its
+      # marketplace, like Frigate's, from PyPI, so it needs dns.
       wants = ["coredns.service"];
       after = ["import-tank.service" "coredns.service"];
       # Container storage is a nofail mount; don't start on the tmpfs under it.
