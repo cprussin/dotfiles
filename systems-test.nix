@@ -299,6 +299,22 @@ in
     }
     check "all cameras are capturing" check_cameras
 
+    # Home Assistant gets live video from go2rtc and camera states from
+    # mosquitto.  go2rtc keeps running when it can't bind a port, so ask it.
+    check_live_video() {
+        local streams
+        if ! streams=$(on_crux 'curl -sS --fail-with-body --max-time 10 http://127.0.0.1:1984/api/streams' 2>&1); then
+            echo "Could not read go2rtc's streams from crux: $streams"
+            return 1
+        fi
+        if ! echo "$streams" | $jq -e 'length > 0' >/dev/null 2>&1; then
+            echo "go2rtc has no cameras: $streams"
+            return 1
+        fi
+    }
+    check "go2rtc has the cameras" check_live_video
+    check "mosquitto is running" expect_active_unit mosquitto
+
     check "private is running" expect_status https://private.internal.prussin.net 200
 
     check_circinus() {
