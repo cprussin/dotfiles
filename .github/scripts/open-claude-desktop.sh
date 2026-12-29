@@ -44,7 +44,7 @@ export APP LOG="$work/log"
 session() {
   # Whether Claude's window is on the desktop.
   open() {
-    timeout 5 domicile list-windows --json | jq -e --arg app "$APP" 'any(.[]; .app == $app)' >/dev/null
+    timeout 5 domicile window list --json | jq -e --arg app "$APP" 'any(.[]; .app == $app)' >/dev/null
   }
   # Waits up to $1 seconds for the rest to succeed.
   within() {
@@ -58,7 +58,7 @@ session() {
 
   domicile >"$LOG" 2>&1 &
   trap 'kill %1; wait' EXIT
-  within 60 timeout 5 domicile status || { echo "domicile didn't start" >&2; return 1; }
+  within 60 timeout 5 domicile desktop status || { echo "domicile didn't start" >&2; return 1; }
   domicile exec claude-desktop
   within 60 open || { echo "Claude desktop opened no window" >&2; return 1; }
   sleep 10
