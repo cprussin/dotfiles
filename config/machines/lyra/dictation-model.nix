@@ -2,7 +2,7 @@
 # that dictation doesn't offer to download it (661 MB) on its first use.
 #
 # The directory, commit and hashes are domicile's own, from its
-# platform/media/speech/src/model_files.rs and speech-model/src/curl.rs.  If
+# platform/media/transcribe/src/model_files.rs and speech-models/src/curl.rs.  If
 # domicile moves to another model, dictation offers the download again until
 # they are updated here.
 {
