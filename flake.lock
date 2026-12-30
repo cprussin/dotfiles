@@ -91,11 +91,11 @@
         "nixpkgs": "nixpkgs_2"
       },
       "locked": {
-        "lastModified": 1798621329,
-        "narHash": "sha256-A52wCjPoWI28rBMBqMcsajY1TNXz7VYw6yG20lv5hUM=",
+        "lastModified": 1798657162,
+        "narHash": "sha256-ftBoENBofOO+ezsx39aaJfyxb7/QP2qIGyljm73nGps=",
         "owner": "cprussin",
         "repo": "domicile",
-        "rev": "70774e01091d9004eac732b1cb51fbcdd326b510",
+        "rev": "d844b7e2a9ed54c697740284336ca959fb5f4397",
         "type": "github"
       },
       "original": {
