@@ -333,7 +333,7 @@
   toggleKeymap = lib.optionalAttrs (lib.length keymaps > 1) {
     toggle-keymap = {
       name = "Toggle keymap";
-      exec = "${hm.programs.domicile.package}/bin/domicile send-shell keymap next";
+      exec = "${hm.programs.domicile.package}/bin/domicile shell send keymap next";
     };
   };
 
