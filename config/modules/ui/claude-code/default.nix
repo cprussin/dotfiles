@@ -52,6 +52,8 @@ in {
       # filled the journal. Its startup errors, such as being signed out, go to
       # stderr and still reach the journal, as does its exit status.
       StandardOutput = "null";
+      # Says so outright: the default is wherever stdout goes.
+      StandardError = "journal";
       # Signed out, offline at boot, or a crash: keep retrying, gently.
       Restart = "always";
       RestartSec = 15;
