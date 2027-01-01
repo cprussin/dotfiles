@@ -1,4 +1,4 @@
-;;; emacs-rc-completion.el --- Configuration for completion tools
+;;; emacs-rc-completion.el --- Configuration for completion tools  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

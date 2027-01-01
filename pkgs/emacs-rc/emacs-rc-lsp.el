@@ -1,4 +1,4 @@
-;;; emacs-rc-lsp.el --- Configuration for LSP
+;;; emacs-rc-lsp.el --- Configuration for LSP  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

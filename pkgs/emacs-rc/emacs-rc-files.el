@@ -1,4 +1,4 @@
-;;; emacs-rc-files.el --- Configuration for auxiliary files
+;;; emacs-rc-files.el --- Configuration for auxiliary files  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

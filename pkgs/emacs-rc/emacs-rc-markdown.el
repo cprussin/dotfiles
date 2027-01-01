@@ -1,4 +1,4 @@
-;;; emacs-rc-markdown.el --- Configuration for markdown
+;;; emacs-rc-markdown.el --- Configuration for markdown  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

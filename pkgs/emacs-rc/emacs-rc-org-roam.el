@@ -1,4 +1,4 @@
-;;; emacs-rc-org.el --- Helper functions for org-mode
+;;; emacs-rc-org-roam.el --- Helper functions for org-mode  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

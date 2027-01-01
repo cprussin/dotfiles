@@ -1,4 +1,4 @@
-;;; emacs-rc-util.el --- Shared utilities
+;;; emacs-rc-util.el --- Shared utilities  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

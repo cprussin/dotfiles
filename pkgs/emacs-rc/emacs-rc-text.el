@@ -1,4 +1,4 @@
-;;; emacs-rc-text.el --- Configuration for all text buffers
+;;; emacs-rc-text.el --- Configuration for all text buffers  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

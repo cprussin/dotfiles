@@ -1,4 +1,4 @@
-;;; emacs-rc-check.el --- Configuration for checking tools
+;;; emacs-rc-check.el --- Configuration for checking tools  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

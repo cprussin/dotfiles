@@ -1,4 +1,4 @@
-;;; emacs-rc-web.el --- Configuration for web development tools
+;;; emacs-rc-web.el --- Configuration for web development tools  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

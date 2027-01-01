@@ -1,4 +1,4 @@
-;;; emacs-rc-rust.el --- Config for rust development
+;;; emacs-rc-rust.el --- Config for rust development  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

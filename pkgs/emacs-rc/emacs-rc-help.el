@@ -1,4 +1,4 @@
-;;; emacs-rc-help.el --- Configuration for helpful tools
+;;; emacs-rc-help.el --- Configuration for helpful tools  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

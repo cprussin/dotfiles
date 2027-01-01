@@ -1,4 +1,4 @@
-;;; emacs-rc-keybindings.el --- Configuration for keybindings
+;;; emacs-rc-keybindings.el --- Configuration for keybindings  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

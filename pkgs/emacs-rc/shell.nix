@@ -5,6 +5,7 @@
   zoom-frm ? sources.zoom-frm,
 }: let
   entry-point = pkgs.writeText "init.el" ''
+    ;;; init.el --- Load `emacs-rc'  -*- lexical-binding: t -*-
     ${pkgs.lib.optionalString (!prod) "(add-to-list 'load-path \"${toString ./.}\")"}
     (require 'emacs-rc)
   '';
