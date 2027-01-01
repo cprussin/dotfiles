@@ -220,6 +220,51 @@
       ${systemctl} stop "$unit" || echo "<4>stopping $unit failed" >&2
     done
   '';
+  # While a night's beat is fresh: each minute, every service or scope
+  # whose CPU grew by 0.05 s or more since the last minute (one new or
+  # started again since then counts from 0), by name, to a root-only log on
+  # crux.  The benchmark's published results mask service names, so this is
+  # how a refused window's "another service" is named after the night, from
+  # the window's times.  Nothing leaves crux.  On tmpfs like the rest here (a
+  # reboot ends the night anyway); past 16 MiB the log moves aside to
+  # units.log.old, replacing the one before.  A unit that starts and ends
+  # between two minutes isn't seen: its "Consumed ... CPU time" journal line
+  # names it.
+  unitLog = "${skips}/units.log";
+  unitsCpu = pkgs.writeShellScript "benchmark-units-cpu.sh" ''
+    ${fresh}
+    last="${skips}/units.last"
+    if ! fresh; then
+      ${pkgs.coreutils}/bin/rm -f "$last"
+      exit 0
+    fi
+    now=$(${pkgs.coreutils}/bin/date +%s)
+    # One block per unit, its properties in systemd's order, not -p's.
+    ${systemctl} show -p Id -p CPUUsageNSec -p InvocationID '*.service' '*.scope' \
+      | ${pkgs.gawk}/bin/awk -v RS= -F '\n' '{
+          id = ""; cpu = ""; run = "-"
+          for (i = 1; i <= NF; i++) {
+            if ($i ~ /^Id=/) id = substr($i, 4)
+            if ($i ~ /^CPUUsageNSec=[0-9]+$/) cpu = substr($i, 14)
+            if ($i ~ /^InvocationID=./) run = substr($i, 14)
+          }
+          if (id != "" && cpu != "") print id, cpu, run
+        }' >"$last.new" || exit 1
+    # Nothing read (systemctl failed): keep the last minute's to compare.
+    [ -s "$last.new" ] || exit 1
+    if [ -e "$last" ]; then
+      size=$(${pkgs.coreutils}/bin/stat -c %s ${unitLog} 2>/dev/null) || size=0
+      if [ "$size" -gt $(( 16 * 1024 * 1024 )) ]; then
+        ${pkgs.coreutils}/bin/mv ${unitLog} ${unitLog}.old
+      fi
+      ${pkgs.gawk}/bin/awk -v now="$now" \
+        'NR == FNR { before[$1] = $2; run[$1] = $3; next }
+         { was = ($1 in before) && run[$1] == $3 ? before[$1] : 0; d = ($2 >= was) ? $2 - was : $2 }
+         d >= 50000000 { printf "%s %s %.2f\n", now, $1, d / 1e9 }' \
+        "$last" "$last.new" >>${unitLog}
+    fi
+    ${pkgs.coreutils}/bin/mv "$last.new" "$last"
+  '';
   # A skip, and anything odd about one, is logged at warning (journald reads
   # the "<4>" prefix).  $1 is the unit.
   quiet = pkgs.writeShellScript "benchmark-quiet.sh" ''
@@ -295,6 +340,13 @@ in {
         ++ map (cert: "acme-order-renew-${cert}") (lib.attrNames config.security.acme.certs))
       (name: {serviceConfig.ExecCondition = "+${quiet} ${name}";})
       // {
+        benchmark-units-cpu = {
+          description = "Log each service's CPU each minute of a domicile benchmark night";
+          serviceConfig = {
+            Type = "oneshot";
+            ExecStart = unitsCpu;
+          };
+        };
         benchmark-cameras = {
           description = "Stop the cameras for a domicile benchmark night, and start them after";
           serviceConfig = {
@@ -305,6 +357,14 @@ in {
       };
 
     timers.benchmark-cameras = {
+      wantedBy = ["timers.target"];
+      timerConfig = {
+        OnCalendar = "minutely";
+        AccuracySec = "1s";
+      };
+    };
+
+    timers.benchmark-units-cpu = {
       wantedBy = ["timers.target"];
       timerConfig = {
         OnCalendar = "minutely";
