@@ -1,4 +1,4 @@
-;;; emacs-rc-image.el --- Configuration for image buffers
+;;; emacs-rc-image.el --- Configuration for image buffers  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

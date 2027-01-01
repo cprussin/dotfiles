@@ -1,4 +1,4 @@
-;;; emacs-rc-org.el --- Configuration for org-mode
+;;; emacs-rc-org.el --- Configuration for org-mode  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

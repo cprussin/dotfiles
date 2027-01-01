@@ -1,4 +1,4 @@
-;;; emacs-rc-hass.el --- Configuration for home-assistant
+;;; emacs-rc-hass.el --- Configuration for home-assistant  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

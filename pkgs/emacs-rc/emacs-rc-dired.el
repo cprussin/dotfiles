@@ -1,4 +1,4 @@
-;;; emacs-rc-dired.el --- Configuration for directories
+;;; emacs-rc-dired.el --- Configuration for directories  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

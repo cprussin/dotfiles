@@ -1,4 +1,4 @@
-;;; emacs-rc-shell.el --- Configuration for shells
+;;; emacs-rc-shell.el --- Configuration for shells  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

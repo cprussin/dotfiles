@@ -1,4 +1,4 @@
-;;; emacs-rc-custom.el --- Customization settings
+;;; emacs-rc-custom.el --- Customization settings  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

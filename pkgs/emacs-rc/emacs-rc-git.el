@@ -1,4 +1,4 @@
-;;; emacs-rc-git.el --- Configuration for git
+;;; emacs-rc-git.el --- Configuration for git  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

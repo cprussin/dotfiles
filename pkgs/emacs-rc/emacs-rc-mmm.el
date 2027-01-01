@@ -1,4 +1,4 @@
-;;; emacs-rc-mmm.el --- Configuration for multi-mode buffers
+;;; emacs-rc-mmm.el --- Configuration for multi-mode buffers  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

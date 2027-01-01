@@ -1,4 +1,4 @@
-;;; emacs-rc-pdf.el --- Configuration for pdfs
+;;; emacs-rc-pdf.el --- Configuration for pdfs  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

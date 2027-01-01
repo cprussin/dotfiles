@@ -1,4 +1,4 @@
-;;; emacs-rc-projects.el --- Configuration for project management tools
+;;; emacs-rc-projects.el --- Configuration for project management tools  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;

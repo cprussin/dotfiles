@@ -1,4 +1,4 @@
-;;; emacs-rc-ui.el --- Configuration for ui elements
+;;; emacs-rc-ui.el --- Configuration for ui elements  -*- lexical-binding: t -*-
 ;;;
 ;;; Commentary:
 ;;;
